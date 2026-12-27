@@ -8,16 +8,19 @@
 </p>
 
 <p align="center">
-  <strong>Native <a href="https://delta.chat">Delta Chat</a> client for iPhone and Mac</strong><br>
+  <strong>Native <a href="https://delta.chat">Delta Chat</a> client for Mac (Early Alpha)</strong><br>
   Encrypted messaging over email, on <a href="https://chatmail.at">chatmail</a> relays
 </p>
 
+> [!WARNING]
+> **Early Alpha:** Digues for Mac is experimental and currently paused while focus is on iOS. Expect rough edges and missing features. For daily use, install [Digues on the App Store](https://apps.apple.com/app/digues/id6840887960) on iPhone.
+
 <p align="center" id="download">
-  <a href="https://testflight.apple.com/join/54qKKrTZ"><img src="assets/badge-testflight.svg" height="44" alt="Download on TestFlight"></a>&nbsp;&nbsp;<a href="https://github.com/digues-me/digues-mac/releases/latest"><img src="assets/badge-macos.svg" height="44" alt="Download for macOS"></a>
+  <a href="https://github.com/digues-me/digues-mac/releases/latest"><img src="assets/badge-macos.svg" height="44" alt="Download for macOS (Alpha)"></a>
 </p>
 
 <p align="center">
-  <sub>iOS 26+ &amp; macOS 26+ &nbsp;·&nbsp; Swift 6 &nbsp;·&nbsp; 16 Languages &nbsp;·&nbsp; GPL-3.0-or-later</sub>
+  <sub>macOS 26+ (Apple silicon) &nbsp;·&nbsp; Swift 6 &nbsp;·&nbsp; Early Alpha &nbsp;·&nbsp; GPL-3.0-or-later</sub>
 </p>
 
 <p align="center">
