@@ -67,7 +67,7 @@
 	<!-- Lets a notification carry the sender's picture. -->
 	<!-- Updates: Sparkle reads this appcast, which scripts/mac-release.sh publishes on GitHub. -->
 	<key>SUFeedURL</key>
-	<string>https://github.com/mguellsegarra/digues/releases/download/mac-appcast/appcast.xml</string>
+	<string>https://github.com/digues-me/digues-mac/releases/download/mac-appcast/appcast.xml</string>
 	<key>SUPublicEDKey</key>
 	<string>YnN/sCgxofHKDlYS0SRv/KDBMcLgriuBS7147KynMdg=</string>
 	<key>SUEnableAutomaticChecks</key>

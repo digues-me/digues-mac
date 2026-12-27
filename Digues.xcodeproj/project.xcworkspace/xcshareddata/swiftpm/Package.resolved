@@ -4,7 +4,7 @@
     {
       "identity" : "chatmail-swift",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/mguellsegarra/chatmail-swift",
+      "location" : "https://github.com/digues-me/chatmail-swift",
       "state" : {
         "revision" : "665e527f42e3bbd6900851a24d656dd097c4c9f8"
       }

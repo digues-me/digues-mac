@@ -13,7 +13,7 @@
 </p>
 
 <p align="center" id="download">
-  <a href="https://testflight.apple.com/join/54qKKrTZ"><img src="assets/badge-testflight.svg" height="44" alt="Download on TestFlight"></a>&nbsp;&nbsp;<a href="https://github.com/mguellsegarra/digues/releases/latest"><img src="assets/badge-macos.svg" height="44" alt="Download for macOS"></a>
+  <a href="https://testflight.apple.com/join/54qKKrTZ"><img src="assets/badge-testflight.svg" height="44" alt="Download on TestFlight"></a>&nbsp;&nbsp;<a href="https://github.com/digues-me/digues-mac/releases/latest"><img src="assets/badge-macos.svg" height="44" alt="Download for macOS"></a>
 </p>
 
 <p align="center">
@@ -54,7 +54,7 @@ The app is built around customization: themes, bubble corners, wallpapers, app i
 
 ## Under the hood
 
-- Runs on [chatmail-swift](https://github.com/mguellsegarra/chatmail-swift), a Swift package that wraps [chatmail core](https://github.com/chatmail/core) in-process over the same JSON-RPC API as `deltachat-rpc-server`
+- Runs on [chatmail-swift](https://github.com/digues-me/chatmail-swift), a Swift package that wraps [chatmail core](https://github.com/chatmail/core) in-process over the same JSON-RPC API as `deltachat-rpc-server`
 - The iPhone app uses SwiftUI with a UIKit chat history (`UICollectionView`); the Mac app uses AppKit
 - Both apps share the same stores, models and localization layer
 - Product behaviour and the core model follow [Parla](https://github.com/trufae/parla), the GTK Delta Chat client
@@ -109,7 +109,7 @@ The app is built around customization: themes, bubble corners, wallpapers, app i
 Needs Xcode 27 or newer, with iOS 26 (simulator or device) or macOS 26 (Apple silicon)
 
 ```sh
-git clone https://github.com/mguellsegarra/digues.git
+git clone https://github.com/digues-me/digues-mac.git
 cd digues
 open Digues.xcodeproj
 ```

@@ -10,7 +10,7 @@
 # Needs: build/asc (signing keychain, ASC key), Secrets.xcconfig, gh, and the Sparkle key in 1Password.
 set -euo pipefail
 
-REPO=mguellsegarra/digues
+REPO=digues-me/digues-mac
 FEED_TAG=mac-appcast
 IDENTITY="Developer ID Application: Marc Guell Segarra (6626TRP9F2)"
 PROFILE="Digues Mac Developer ID"
