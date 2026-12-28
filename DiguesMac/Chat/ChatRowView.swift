@@ -170,7 +170,9 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
                     if let wave { self.envelope = wave }
                     if let thumbnail { self.previewImage = thumbnail }
                     self.needsDisplay = true
-                    if metadata != nil { self.onLinkPreview?() }
+                    if metadata != nil || (url != nil && page == nil && url.map(LinkPreviewStore.hasFailed) == true) {
+                        self.onLinkPreview?()
+                    }
                 }
             }
         }

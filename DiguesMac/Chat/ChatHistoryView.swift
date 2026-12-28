@@ -492,8 +492,8 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
                         accountId: store.accountId, messageId: message.id,
                         in: store.linkPreviewDefaults)
                 {
-                    options.preview = MessageLinks.firstWebURL(in: message.text)
-                    if let url = options.preview {
+                    if let url = MessageLinks.firstWebURL(in: message.text), !LinkPreviewStore.hasFailed(url) {
+                        options.preview = url
                         if let warm = LinkPreviewStore.warm(url) {
                             options.linkPreview = warm
                             // Fetched since: the file exists from now on, also after the memory cache drops it.

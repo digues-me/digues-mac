@@ -12,6 +12,9 @@ struct LinkPreview: Codable, Equatable, Sendable {
     let imageFile: String?
     let imageWidth: CGFloat
     let imageHeight: CGFloat
+
+    /// A title alone (like a bare SPA shell) adds no context beyond the link itself; require a description or image.
+    var hasBody: Bool { description != nil || imageFile != nil }
 }
 
 /// The preview fields a page declares in its `<head>`.
@@ -24,8 +27,9 @@ struct PageMetadata: Equatable, Sendable {
     /// og: tags first, then twitter: tags, then `<title>` and `<meta name="description">`. Relative image URLs
     /// resolve against `base`; only http(s) images are kept.
     static func parse(html: String, base: URL) -> PageMetadata {
+        let cleaned = stripNonMarkup(html)
         var tags: [String: String] = [:]
-        for match in html.matches(of: /<meta\b[^>]*>/.ignoresCase()) {
+        for match in cleaned.matches(of: /<meta\b[^>]*>/.ignoresCase()) {
             var attributes: [String: String] = [:]
             for pair in match.output.matches(of: /([A-Za-z_:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/) {
                 attributes[pair.output.1.lowercased()] = String(pair.output.2 ?? pair.output.3 ?? pair.output.4 ?? "")
@@ -38,7 +42,7 @@ struct PageMetadata: Equatable, Sendable {
         func first(_ names: String...) -> String? {
             names.lazy.compactMap { tags[$0]?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
         }
-        let pageTitle = html.firstMatch(of: /<title\b[^>]*>([\s\S]*?)<\/title>/.ignoresCase())
+        let pageTitle = cleaned.firstMatch(of: /<title\b[^>]*>([\s\S]*?)<\/title>/.ignoresCase())
             .map { decodeEntities(String($0.output.1)).trimmingCharacters(in: .whitespacesAndNewlines) }
         let image = first("og:image", "og:image:url", "og:image:secure_url", "twitter:image", "twitter:image:src")
             .flatMap { URL(string: $0, relativeTo: base)?.absoluteURL }
@@ -47,6 +51,84 @@ struct PageMetadata: Equatable, Sendable {
             title: first("og:title", "twitter:title") ?? pageTitle.flatMap { $0.isEmpty ? nil : $0 },
             description: first("og:description", "twitter:description", "description"),
             image: image.flatMap { ["http", "https"].contains($0.scheme?.lowercased()) ? $0 : nil })
+    }
+
+    /// Removes `<script>`, `<style>`, and HTML comments in a single linear pass so tags inside them aren't matched.
+    private static func stripNonMarkup(_ html: String) -> String {
+        let bytes = Array(html.utf8)
+        let count = bytes.count
+        var out: [UInt8] = []
+        out.reserveCapacity(count)
+        var i = 0
+
+        func lowercaseASCII(_ b: UInt8) -> UInt8 { (b >= 65 && b <= 90) ? b + 32 : b }
+        func matchesASCII(_ prefix: StaticString, at pos: Int) -> Bool {
+            let len = prefix.utf8CodeUnitCount
+            guard pos + len <= count else { return false }
+            return prefix.withUTF8Buffer { buf in
+                for k in 0..<len where lowercaseASCII(bytes[pos + k]) != buf[k] { return false }
+                return true
+            }
+        }
+        func isASCIIWhitespace(_ b: UInt8) -> Bool {
+            b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x0C
+        }
+        func skipRawElement(tag: StaticString, closeTag: StaticString) {
+            var j = i + tag.utf8CodeUnitCount
+            while j < count, bytes[j] != UInt8(ascii: ">") { j += 1 }
+            guard j < count else {
+                i = count
+                return
+            }
+            j += 1
+            let closeLen = closeTag.utf8CodeUnitCount
+            while j + closeLen < count {
+                if bytes[j] == UInt8(ascii: "<"), matchesASCII(closeTag, at: j) {
+                    var k = j + closeLen
+                    while k < count, isASCIIWhitespace(bytes[k]) { k += 1 }
+                    if k < count, bytes[k] == UInt8(ascii: ">") {
+                        i = k + 1
+                        return
+                    }
+                }
+                j += 1
+            }
+            i = count
+        }
+
+        while i < count {
+            if bytes[i] == UInt8(ascii: "<") {
+                if matchesASCII("<!--", at: i) {
+                    var j = i + 4
+                    while j + 2 < count {
+                        if bytes[j] == UInt8(ascii: "-"), bytes[j + 1] == UInt8(ascii: "-"), bytes[j + 2] == UInt8(ascii: ">") {
+                            i = j + 3
+                            break
+                        }
+                        j += 1
+                    }
+                    if j + 2 >= count { i = count }
+                    continue
+                }
+                if matchesASCII("<script", at: i),
+                    i + 7 < count,
+                    isASCIIWhitespace(bytes[i + 7]) || bytes[i + 7] == UInt8(ascii: ">") || bytes[i + 7] == UInt8(ascii: "/")
+                {
+                    skipRawElement(tag: "<script", closeTag: "</script")
+                    continue
+                }
+                if matchesASCII("<style", at: i),
+                    i + 6 < count,
+                    isASCIIWhitespace(bytes[i + 6]) || bytes[i + 6] == UInt8(ascii: ">") || bytes[i + 6] == UInt8(ascii: "/")
+                {
+                    skipRawElement(tag: "<style", closeTag: "</style")
+                    continue
+                }
+            }
+            out.append(bytes[i])
+            i += 1
+        }
+        return String(decoding: out, as: UTF8.self)
     }
 
     private static let namedEntities: [String: String] = [
@@ -159,6 +241,7 @@ enum LinkPreviewStore {
 
     static func warm(_ url: URL) -> LinkPreview? { memory[key(for: url)] }
     static func isWarm(_ url: URL) -> Bool { warm(url) != nil }
+    static func hasFailed(_ url: URL) -> Bool { failed.contains(key(for: url)) }
 
     static func cached(_ url: URL) -> LinkPreview? {
         let key = key(for: url)
@@ -169,9 +252,14 @@ enum LinkPreviewStore {
     }
 
     private nonisolated static func readCached(_ key: String) -> LinkPreview? {
-        guard let data = try? Data(contentsOf: directory.appendingPathComponent(key + ".json")),
+        let file = directory.appendingPathComponent(key + ".json")
+        guard let data = try? Data(contentsOf: file),
             let preview = try? JSONDecoder().decode(LinkPreview.self, from: data)
         else { return nil }
+        guard preview.hasBody else {
+            try? FileManager.default.removeItem(at: file)
+            return nil
+        }
         return preview
     }
 
@@ -219,13 +307,13 @@ enum LinkPreviewStore {
                 size = CGSize(width: image.width, height: image.height)
             }
         }
-        guard metadata.title != nil || metadata.description != nil || imageFile != nil else { return nil }
         var host = finalURL.host() ?? url.absoluteString
         if host.hasPrefix("www.") { host.removeFirst(4) }
         let preview = LinkPreview(
             url: url, site: metadata.site ?? host, title: metadata.title,
             description: metadata.description, imageFile: imageFile,
             imageWidth: size.width, imageHeight: size.height)
+        guard preview.hasBody else { return nil }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         // Atomic: `cached` may read the file from the main actor while it is written.
         try? JSONEncoder().encode(preview).write(to: directory.appendingPathComponent(key + ".json"), options: .atomic)
