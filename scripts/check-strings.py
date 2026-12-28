@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Sync Localizable.xcstrings with the strings in the last build and fail on any gap.
+"""Sync Localizable.xcstrings with the strings in the last Mac build and fail on any gap.
 
-By default it reads build/dd only (macOS development is frozen): adds new iOS keys, preserves existing keys
-(including Mac-only strings without marking them stale), and lists every key without a translated value in each
-app language. Pass --include-mac to read both build/dd and build/dd-mac and prune unused keys.
+Reads build/dd-mac (Digues Mac.build) by default: adds new keys, preserves existing keys
+unless --prune is passed, and lists every key without a translated value in each app language.
 """
 
 import argparse
@@ -18,27 +17,21 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 CATALOG = ROOT / "Shared/Localizable.xcstrings"
 LANGUAGES = "ca es eu gl oc fr it ro pt de nl pl tr id vi hi zh-Hans zh-Hant ja uk ru ko ar fa".split()
 
-parser = argparse.ArgumentParser(description="Sync and validate Shared/Localizable.xcstrings.")
+parser = argparse.ArgumentParser(description="Sync and validate Shared/Localizable.xcstrings for Digues Mac.")
 parser.add_argument(
-    "--include-mac",
+    "--prune",
     action="store_true",
-    help="Include build/dd-mac .stringsdata and prune unused keys.",
+    help="Remove keys marked stale after syncing with build/dd-mac.",
 )
 args = parser.parse_args()
 
-builds = ("build/dd", "build/dd-mac") if args.include_mac else ("build/dd",)
-allowed_markers = ("/Digues.build/", "/Digues Mac.build/") if args.include_mac else ("/Digues.build/",)
 stringsdata = [
     str(p)
-    for build in builds
-    for p in (ROOT / build).rglob("*.stringsdata")
-    if any(marker in str(p) for marker in allowed_markers) and "/Debug" in str(p) and "Tests" not in str(p)
+    for p in (ROOT / "build/dd-mac").rglob("*.stringsdata")
+    if "/Digues Mac.build/" in str(p) and "/Debug" in str(p) and "Tests" not in str(p)
 ]
-if args.include_mac:
-    if not any("/Digues.build/" in p for p in stringsdata) or not any("/Digues Mac.build/" in p for p in stringsdata):
-        sys.exit("Missing .stringsdata: build both apps (build/dd and build/dd-mac) first.")
-elif not any("/Digues.build/" in p for p in stringsdata):
-    sys.exit("Missing .stringsdata: build the iOS app (build/dd) first.")
+if not stringsdata:
+    sys.exit("Missing .stringsdata: build the Mac app (build/dd-mac) first.")
 
 before_data = json.loads(CATALOG.read_text())
 before = before_data["strings"]
@@ -52,7 +45,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
 strings = catalog["strings"]
 added = [k for k in strings if k not in order]
-if args.include_mac:
+if args.prune:
     removed = [k for k, v in strings.items() if v.get("extractionState") == "stale"]
     for key in removed:
         del strings[key]

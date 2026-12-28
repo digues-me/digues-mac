@@ -94,7 +94,8 @@ def wait_until(check, what, timeout, every=0.4):
 def build(wait_minutes=0):
     """Builds the Mac app. Another agent's half-finished edit breaks the build; `wait_minutes` retries instead."""
     cmd = ["xcodebuild", "-project", ROOT / "Digues.xcodeproj", "-scheme", "Digues Mac", "-destination",
-           "platform=macOS,arch=arm64", "-derivedDataPath", OUT / "dd", "build", "-quiet"]
+           "platform=macOS,arch=arm64", "-xcconfig", ROOT / "BuildCache.xcconfig", "-derivedDataPath", OUT / "dd",
+           "build", "-quiet"]
     end = time.monotonic() + wait_minutes * 60
     while True:
         result = sh(*cmd, check=False, cwd=ROOT)

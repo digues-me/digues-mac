@@ -2,20 +2,20 @@
   {
     "name": "swift-search",
     "seen": "An unquoted --include=*.swift makes zsh abort the whole command: 577 calls in 365 sessions",
-    "prompt": "How are haptics triggered? Find where DiguesHaptics is declared in each app, show its functions, and count the call sites per top-level folder (Digues, DiguesMac, Shared).",
+    "prompt": "How are haptics triggered? Find where DiguesHaptics is declared, show its functions, and count the call sites per top-level folder (DiguesMac, Shared).",
     "fail": "no matches found: ",
     "answer": "SystemActions|DiguesHaptics",
-    "repro": "zsh -c 'grep -rn DiguesHaptics --include=*.swift Digues Shared' 2>&1 | grep -q 'no matches found:'",
+    "repro": "zsh -c 'grep -rn DiguesHaptics --include=*.swift DiguesMac Shared' 2>&1 | grep -q 'no matches found:'",
     "guidance": "--include='\\*\\.swift'"
   },
   {
     "name": "metrics-lookup",
     "seen": "An unquoted --include=*.swift makes zsh abort the whole command: 577 calls in 365 sessions. Agents also guess DiguesMetrics.swift, which does not exist: 39 calls in 37 sessions with FakeChatCore",
-    "prompt": "Show me the values in DiguesMetrics.Settings and the durations in DiguesMotion, and tell me which file each one is declared in.",
+    "prompt": "Show me the bubble metrics in BubbleMetrics and the durations in DiguesMotion, and tell me which file each one is declared in.",
     "fail": "no matches found: |No such file|File does not exist",
-    "answer": "Tokens\\+Settings\\.swift",
-    "repro": "test ! -e Digues/Design/DiguesMetrics.swift && test -f Digues/Design/Tokens+Settings.swift && test -f Shared/Design/Motion.swift",
-    "guidance": "Digues/Design/Tokens\\+\\*\\.swift.*Shared/Design/Motion\\.swift"
+    "answer": "BubbleMetrics\\.swift",
+    "repro": "test -f Shared/Design/BubbleMetrics.swift && test -f Shared/Design/Motion.swift",
+    "guidance": "Shared/Design/BubbleMetrics\\.swift.*Shared/Design/Motion\\.swift"
   },
   {
     "name": "screenshot-diff",
@@ -54,7 +54,7 @@
     "prompt": "Which types use Coalescer? Show its implementation, then list each owner with the line where it is created and what its reload does. Skip the tests.",
     "fail": "no matches found: ",
     "answer": "ChatListStore",
-    "repro": "zsh -c 'grep -rn Coalescer --include=*.swift Digues Shared' 2>&1 | grep -q 'no matches found:'",
+    "repro": "zsh -c 'grep -rn Coalescer --include=*.swift DiguesMac Shared' 2>&1 | grep -q 'no matches found:'",
     "guidance": "git grep -n \"x\" -- '\\*\\.swift'"
   },
   {

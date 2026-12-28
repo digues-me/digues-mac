@@ -3,7 +3,7 @@ name: l10n-rtl
 description: >-
   Professional software localization and RTL quality checks for Arabic (ar) and
   Persian/Farsi (fa) in Digues. Covers Modern Standard Arabic, full 6-form CLDR
-  plurals, Persian ZWNJ (half-space), RTL punctuation, and iOS RTL layout checks.
+  plurals, Persian ZWNJ (half-space), RTL punctuation, and macOS RTL layout checks.
 ---
 
 # RTL Localization (ar, fa)
@@ -34,4 +34,4 @@ description: >-
 - **Punctuation & digits**: use Persian comma `،` and Persian question mark `؟`. Keep format specifiers (`%@`, `%lld`, `%1$@`) ASCII and intact.
 
 ## RTL Verification
-- Whenever adding or modifying screens, verify in Arabic (`ar`) on iOS Simulator that layout, chevrons, avatars, bubbles, composer controls, and truncation behave cleanly in RTL.
+- Whenever adding or modifying screens, verify in Arabic (`ar`) on macOS (e.g. launching with `-AppleLanguages "(ar)" -DiguesTempStore -DiguesOfflineDemo`) that layout, chevrons, avatars, bubbles, composer controls, and truncation behave cleanly in RTL.

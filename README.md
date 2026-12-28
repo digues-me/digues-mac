@@ -109,29 +109,25 @@ The app is built around customization: themes, bubble corners, wallpapers, app i
 
 ## Build and run
 
-Needs Xcode 27 or newer, with iOS 26 (simulator or device) or macOS 26 (Apple silicon)
+Needs Xcode 27 or newer, with macOS 26 (Apple silicon)
 
 ```sh
 git clone https://github.com/digues-me/digues-mac.git
-cd digues
+cd digues-mac
 open Digues.xcodeproj
 ```
 
-Xcode fetches `chatmail-swift`, which downloads the prebuilt core (`CDeltaChat.xcframework`) from its release. Pick the `Digues` scheme for iPhone or `Digues Mac` for macOS, then run. To sign for a physical device, set your own team and bundle identifier
+Xcode fetches `chatmail-swift`, which downloads the prebuilt core (`CDeltaChat.xcframework`) from its release. Pick the `Digues Mac` scheme, then run.
 
-Run the test suites from the command line:
+Run the test suite from the command line:
 
 ```sh
-# iPhone
-xcodebuild test -project Digues.xcodeproj -scheme Digues \
-  -destination 'platform=iOS Simulator,name=iPhone 17'
-
-# Mac
 xcodebuild test -project Digues.xcodeproj -scheme 'Digues Mac' \
+  -xcconfig BuildCache.xcconfig -derivedDataPath build/dd-mac \
   -destination 'platform=macOS,arch=arm64'
 ```
 
-Verify that all user-visible strings are translated in `Shared/Localizable.xcstrings`:
+Verify that all user-visible strings are translated in `Shared/Localizable.xcstrings` (after building `Digues Mac` into `build/dd-mac`):
 
 ```sh
 python3 scripts/check-strings.py
