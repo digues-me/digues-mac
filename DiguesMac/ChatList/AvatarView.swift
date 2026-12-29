@@ -204,21 +204,29 @@ final class AvatarView: NSView {
         self.queuePlayer = player
         self.looper = looper
         videoLayer.player = player
+        player.play()
 
-        readyObservation = player.observe(\.currentItem?.status, options: [.initial, .new]) { [weak self] observed, _ in
-            guard observed.currentItem?.status == .readyToPlay else { return }
-            Task { @MainActor [weak self] in
-                guard let self, self.queuePlayer != nil else { return }
-                self.readyObservation?.invalidate()
-                self.readyObservation = nil
-                CATransaction.begin()
-                CATransaction.setAnimationDuration(0.18)
-                self.videoLayer.opacity = 1
-                CATransaction.commit()
-                self.picture.isHidden = true
+        if videoLayer.isReadyForDisplay {
+            revealIdleVideo()
+        } else {
+            readyObservation = videoLayer.observe(\.isReadyForDisplay, options: [.new]) { [weak self] observed, _ in
+                guard observed.isReadyForDisplay else { return }
+                Task { @MainActor [weak self] in
+                    guard let self, self.queuePlayer != nil else { return }
+                    self.revealIdleVideo()
+                }
             }
         }
-        player.play()
+    }
+
+    private func revealIdleVideo() {
+        readyObservation?.invalidate()
+        readyObservation = nil
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(0.20)
+        videoLayer.opacity = 1
+        CATransaction.commit()
+        picture.isHidden = true
     }
 
     private func tearDownIdlePlayer() {

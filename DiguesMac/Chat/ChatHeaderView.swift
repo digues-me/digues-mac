@@ -188,7 +188,7 @@ final class ChatHeaderView: NSView {
     private func layoutCenteredBotHeader() {
         if avatar.superview !== self {
             avatar.removeFromSuperview()
-            addSubview(avatar, positioned: .below, relativeTo: botAvatarButton)
+            addSubview(avatar, positioned: .below, relativeTo: titleGlass)
         }
         botAvatarButton.isHidden = onShowInfo == nil
 
