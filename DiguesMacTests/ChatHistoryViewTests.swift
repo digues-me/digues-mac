@@ -386,4 +386,100 @@ struct ChatHistoryViewTests {
         #expect(elapsed < .seconds(3))
         #expect(store.chat == nil)
     }
+
+    @Test func reattachingACachedChatWithNewUnreadsOpensAtTheUnreadDividerWithoutBurstAnimation() async throws {
+        var initial = try (1...30).map { try ChatHistoryFixture.message($0, from: 12, fields: ["state": 16]) }
+        final class MutableHistoryCore: CoreClient, @unchecked Sendable {
+            let base = FakeChatCore()
+            var messages: [Int: ChatMessage]
+            var unread: Int
+            init(_ list: [ChatMessage]) {
+                messages = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
+                unread = list.filter { !$0.isOutgoing && $0.state == 10 }.count
+                base.setIds(list.map(\.id))
+            }
+            func update(_ list: [ChatMessage]) {
+                messages = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
+                unread = list.filter { !$0.isOutgoing && $0.state == 10 }.count
+                base.setIds(list.map(\.id))
+            }
+            func request<R: Decodable & Sendable>(
+                _ method: String, _ params: [any Encodable & Sendable], as: R.Type
+            ) async throws -> R {
+                switch method {
+                case "get_messages":
+                    let ids = try #require(params[1] as? [Int])
+                    var result: [String: Any] = [:]
+                    for id in ids {
+                        guard let message = messages[id] else { continue }
+                        var fields = try #require(
+                            JSONSerialization.jsonObject(with: JSONEncoder().encode(message)) as? [String: Any])
+                        fields["kind"] = "message"
+                        result[String(id)] = fields
+                    }
+                    return try JSONDecoder().decode(R.self, from: JSONSerialization.data(withJSONObject: result))
+                case "get_full_chat_by_id":
+                    let baseChat = try await base.getFullChatById(accountId: 1, chatId: 10)
+                    let data = try JSONEncoder().encode(baseChat)
+                    var chat = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                    chat["freshMessageCounter"] = unread
+                    return try JSONDecoder().decode(R.self, from: JSONSerialization.data(withJSONObject: chat))
+                case "get_first_unread_message_of_chat":
+                    let first = messages.values.filter { !$0.isOutgoing && $0.state == 10 }.map(\.id).min()
+                    return try JSONDecoder().decode(R.self, from: JSONEncoder().encode(first))
+                default: return try await base.request(method, params, as: R.self)
+                }
+            }
+        }
+        let core = MutableHistoryCore(initial)
+        let pane = try await pane(core)
+        try pane.present()
+        defer { pane.window.orderOut(nil) }
+
+        // Detach and simulate 15 unread messages arriving while another chat was open.
+        pane.store.resetUnreadBoundary()
+        pane.history.prepareForReattach(hasUnread: true)
+        initial.append(contentsOf: try (31...45).map { try ChatHistoryFixture.message($0, from: 12, fields: ["state": 10]) })
+        core.update(initial)
+        await pane.store.loadNow()
+
+        let index = pane.table.row(at: CGPoint(x: 20, y: pane.top + 1))
+        try #require(index >= 0)
+        #expect(try pane.displayedCell(index).row?.entry == .unread)
+        let firstUnread = try pane.displayedCell(index + 1)
+        #expect(firstUnread.row?.entry.messageId == 31)
+        #expect(firstUnread.layer?.animation(forKey: "displacement") == nil)
+    }
+
+    @Test func prewarmedChatReloadsMessagesThatArrivedAfterStopObserving() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let session = try CoreSession(accountsDir: dir.path)
+        let client = session.client
+        let account = try await client.addAccount()
+        try await client.setConfig(accountId: account, key: "addr", value: "self@example.org")
+        let chat = try await client.createChatByContactId(accountId: account, contactId: 1)
+        _ = try await client.miscSendTextMessage(accountId: account, chatId: chat, text: "Before prewarm")
+
+        let controller = ChatViewController(session: session, accountId: account, chatId: chat, item: nil, messageId: nil)
+        let frame = CGRect(x: 0, y: 0, width: 500, height: 420)
+        await controller.preload(in: frame.size)
+        #expect(controller.justPreloaded)
+        // Exact prewarmTopChats teardown: stops observing while parked in cache and clears justPreloaded.
+        controller.stopObserving()
+        #expect(!controller.justPreloaded)
+        try #require(controller.store.messages.count == 1)
+
+        // A new message arrives while the prewarmed chat is parked.
+        let added = try await client.miscSendTextMessage(accountId: account, chatId: chat, text: "After prewarm")
+
+        // Opening the prewarmed chat reloads because justPreloaded was cleared.
+        controller.prepareForReattach(hasUnread: false)
+        controller.store.isVisible = true
+        controller.store.reload()
+        await controller.store.loadNow()
+        #expect(controller.store.messages.contains { $0.id == added })
+        controller.abandonPreload()
+    }
 }

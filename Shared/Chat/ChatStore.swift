@@ -1422,7 +1422,7 @@ final class ChatStore {
                 ? ChatPreload.run({ await self.prepare(warmSlice) }, timeout: .milliseconds(50))
                 : prepare(warmSlice)
             async let callsTask = readCalls(of: loaded)
-            async let reactorsTask: [Int: MessageReactors]? = isColdInitialLoad ? nil : readReactors(of: loaded)
+            async let reactorsTask = readReactors(of: loaded)
             async let vcardsTask = readVCards(of: loaded)
             async let fetchedPinsTask =
                 missingPins.isEmpty ? [:] : (try? await client.getMessages(accountId: accountId, messageIds: missingPins))
@@ -1460,16 +1460,7 @@ final class ChatStore {
             }
             let loadedIds = Set(loaded.map(\.id))
             self.calls = calls
-            if let reactors {
-                self.reactors = reactors
-            } else {
-                Task { [weak self] in
-                    guard let self else { return }
-                    let fetchedReactors = await self.readReactors(of: loaded)
-                    guard !Task.isCancelled, self.localGeneration == generation, self.pageRevision == version else { return }
-                    self.reactors = fetchedReactors
-                }
-            }
+            self.reactors = reactors
             self.vcards = vcards
             self.quoteSpoilerState = nextQuoteSpoilers
             self.saveLinks = fetchedSaveLinks.filter { loadedIds.contains($0.key) }
@@ -1524,6 +1515,14 @@ final class ChatStore {
             historyReadError = error.localizedDescription
             self.error = error.localizedDescription
         }
+    }
+
+    /// Resets the unread boundary before reopening a cached chat with new unread messages so the reload opens at them.
+    func resetUnreadBoundary() {
+        opensAtFirstUnread = true
+        readUnreadBoundary = false
+        unreadBoundaryId = nil
+        includedId = nil
     }
 
     /// Marks currently loaded incoming messages as seen and clears the chat's unread badge without re-fetching history.

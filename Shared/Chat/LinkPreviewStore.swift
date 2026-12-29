@@ -243,12 +243,17 @@ enum LinkPreviewStore {
     static func isWarm(_ url: URL) -> Bool { warm(url) != nil }
     static func hasFailed(_ url: URL) -> Bool { failed.contains(key(for: url)) }
 
-    static func cached(_ url: URL) -> LinkPreview? {
+    /// Warms an already-stored preview from disk off the main actor without hitting the network.
+    static func warmFromDisk(_ url: URL) async {
         let key = key(for: url)
-        if let hit = memory[key] { return hit }
-        guard let preview = readCached(key) else { return nil }
-        remember(preview, key: key)
-        return preview
+        guard memory[key] == nil, !failed.contains(key) else { return }
+        if let preview = await readCachedOffMain(key) {
+            remember(preview, key: key)
+        }
+    }
+
+    @concurrent private nonisolated static func readCachedOffMain(_ key: String) async -> LinkPreview? {
+        readCached(key)
     }
 
     private nonisolated static func readCached(_ key: String) -> LinkPreview? {

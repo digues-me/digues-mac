@@ -61,6 +61,8 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
     private var resizing: Anchor?
     private var mutating = false
     private var suppressUpdates = false
+    private var suppressNextAnimation = false
+    private var needsThemeRefresh = false
     private var unreadId: Int?
     private var needsOpeningPosition = true
     private var hasBound = false
@@ -173,9 +175,31 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
 
     isolated deinit { loop?.cancel(); themeLoop?.cancel(); playbackLoop?.cancel() }
 
+    /// Clears stale arrival state before reattaching a cached history view, resetting the unread anchor when needed.
+    func prepareForReattach(hasUnread: Bool) {
+        pendingArrivals.removeAll()
+        suppressNextAnimation = true
+        table.enumerateAvailableRowViews { rowView, _ in
+            (rowView.view(atColumn: 0) as? ChatRowView)?.cancelMotion()
+        }
+        if hasUnread {
+            unreadId = nil
+            needsOpeningPosition = true
+        }
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil { stopScrollMotion() }
+        if window == nil {
+            stopScrollMotion()
+            pendingArrivals.removeAll()
+            table.enumerateAvailableRowViews { rowView, _ in
+                (rowView.view(atColumn: 0) as? ChatRowView)?.cancelMotion()
+            }
+        } else if needsThemeRefresh {
+            needsThemeRefresh = false
+            update()
+        }
         updatePlayback()
     }
 
@@ -299,7 +323,12 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         style.corner = radius
         wallpaper.apply(next.wallpaper)
         cache.removeAll()
-        update()
+        if window == nil, !suppressUpdates, !entries.isEmpty {
+            needsThemeRefresh = true
+        } else {
+            needsThemeRefresh = false
+            update()
+        }
     }
 
     func select(_ message: ChatMessage, modifiers: NSEvent.ModifierFlags = []) {
@@ -427,8 +456,12 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         let nextIds = Set(next.map(\.id))
         // Rows only went away (a deletion): the rest glide into the gap.
         let removal = !old.isEmpty && nextIds.isSubset(of: old.map(\.id)) && nextIds.count < old.count
+        let suppress = suppressNextAnimation
+        if suppress && !old.isEmpty && (old.map(\.id) != next.map(\.id) || opening) {
+            suppressNextAnimation = false
+        }
         let animate =
-            (!appended.isEmpty || removal) && !needsOpeningPosition && pendingJump == nil && scrollMotion == nil
+            !suppress && (!appended.isEmpty || removal) && !needsOpeningPosition && pendingJump == nil && scrollMotion == nil
             && window != nil && !PowerSaving.reducesMotion
         var oldPositions: [String: CGFloat] = [:]
         if animate {
@@ -564,18 +597,26 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         entries = next
         let ids = next.map(\.id), oldIds = old.map(\.id)
         var landed: Int?
-        var layoutChanged = false
+        var structureChanged = false
+        var changedHeightRows = IndexSet()
+        var oldFrames: [String: CGRect] = [:]
+        if !animate, !old.isEmpty {
+            table.enumerateAvailableRowViews { _, index in
+                guard oldIds.indices.contains(index) else { return }
+                oldFrames[oldIds[index]] = table.rect(ofRow: index)
+            }
+        }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0
             context.allowsImplicitAnimation = false
             column.width = width
             if old.isEmpty {
                 table.reloadData()
-                layoutChanged = !next.isEmpty
+                structureChanged = !next.isEmpty
             } else {
                 let difference = ids.difference(from: oldIds)
                 if !difference.isEmpty {
-                    layoutChanged = true
+                    structureChanged = true
                     table.beginUpdates()
                     for change in difference {
                         switch change {
@@ -586,10 +627,9 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
                     table.endUpdates()
                 }
                 let previous = Dictionary(uniqueKeysWithValues: zip(oldIds, oldHeights))
-                let changed = IndexSet(next.indices.filter { previous[ids[$0]] != heights[$0] })
-                if !changed.isEmpty {
-                    layoutChanged = true
-                    table.noteHeightOfRows(withIndexesChanged: changed)
+                changedHeightRows = IndexSet(next.indices.filter { previous[ids[$0]] != heights[$0] })
+                if !changedHeightRows.isEmpty {
+                    table.noteHeightOfRows(withIndexesChanged: changedHeightRows)
                 }
             }
             table.layoutSubtreeIfNeeded()
@@ -659,10 +699,22 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
                     }
                 }
             }
-        } else if layoutChanged {
-            pendingArrivals.removeAll()
-            table.enumerateAvailableRowViews { rowView, _ in
-                (rowView.view(atColumn: 0) as? ChatRowView)?.cancelMotion()
+        } else if structureChanged || !changedHeightRows.isEmpty {
+            if structureChanged {
+                pendingArrivals.removeAll()
+                table.enumerateAvailableRowViews { rowView, _ in
+                    (rowView.view(atColumn: 0) as? ChatRowView)?.cancelMotion()
+                }
+            } else {
+                table.enumerateAvailableRowViews { rowView, index in
+                    guard ids.indices.contains(index) else { return }
+                    let id = ids[index]
+                    let newRect = table.rect(ofRow: index)
+                    if changedHeightRows.contains(index) || oldFrames[id] != newRect {
+                        pendingArrivals.removeValue(forKey: id)
+                        (rowView.view(atColumn: 0) as? ChatRowView)?.cancelMotion()
+                    }
+                }
             }
         }
         if case .rows = anchor {

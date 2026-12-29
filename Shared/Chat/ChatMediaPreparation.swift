@@ -28,6 +28,12 @@ extension ChatStore {
                         !LinkPreviewStore.isWarm(url)
                     {
                         links.append(url)
+                        if running == 4 {
+                            await group.next()
+                            running -= 1
+                        }
+                        group.addTask { await LinkPreviewStore.warmFromDisk(url) }
+                        running += 1
                     }
                     continue
                 }

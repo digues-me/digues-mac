@@ -33,7 +33,7 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
     private var pendingIncoming: [Int] = []
     private let incomingLoader = Coalescer()
     private var shown = false
-    private var justPreloaded = false
+    private(set) var justPreloaded = false
     private var previewFiles: [ChatPreviewItem] = []
     private var previewIndex = 0
     private var embeddedPreview: ChatQuickLookView?
@@ -103,6 +103,7 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
     }
 
     func stopObserving() {
+        justPreloaded = false
         if let eventToken { session.macEvents.unregister(eventToken) }
         eventToken = nil
         membersTask?.cancel()
@@ -202,22 +203,19 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
 
     required init?(coder: NSCoder) { nil }
 
-    /// Configures the pane synchronously so a click swaps immediately on frame 0 while history loads in the background.
-    func prepareForImmediateDisplay(in size: CGSize) {
-        store.opensAtFirstUnread = initialMessage == nil
-        justPreloaded = true
-        store.reload()
-        bindPane(in: size)
-        if let initialMessage { history.jump(to: initialMessage) }
-        Task { [weak self] in
-            await AppearanceStore.shared.prepareWallpapers()
-            guard !Task.isCancelled, let self else { return }
-            await self.history.prepareWallpaper()
-        }
-        mentionsTask = Task { [weak self] in await self?.prepareMentions() }
+    /// Resets transient animation/unread state before reattaching a cached chat controller.
+    func prepareForReattach(hasUnread: Bool) {
+        if hasUnread { store.resetUnreadBoundary() }
+        history.prepareForReattach(hasUnread: hasUnread)
     }
 
-    private func bindPane(in size: CGSize) {
+    func preload(in size: CGSize) async {
+        observeEvents()
+        store.opensAtFirstUnread = initialMessage == nil
+        async let wallpapers: Void = AppearanceStore.shared.prepareWallpapers()
+        await ChatPreload.load(store, timeout: Snapshot.isEnabled ? .seconds(5) : .milliseconds(80))
+        await wallpapers
+        guard !Task.isCancelled else { return }
         view.frame = CGRect(origin: .zero, size: size)
         // Lay out the pane before binding history so the first measurement uses the real width instead of 640 pt.
         view.layoutSubtreeIfNeeded()
@@ -238,21 +236,11 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         history.composerField = { [weak composer] in composer?.fieldInWindow }
         history.contextMenu = { [weak self] in self?.showMessageMenu(for: $0, link: $1, at: $2) }
         history.bind()
-        loop = ObservationLoop { [weak self] in self?.apply() }
-        view.layoutSubtreeIfNeeded()
-    }
-
-    func preload(in size: CGSize) async {
-        observeEvents()
-        store.opensAtFirstUnread = initialMessage == nil
-        async let wallpapers: Void = AppearanceStore.shared.prepareWallpapers()
-        await ChatPreload.load(store, timeout: Snapshot.isEnabled ? .seconds(5) : .milliseconds(120))
-        await wallpapers
-        guard !Task.isCancelled else { return }
-        bindPane(in: size)
         await history.prepareWallpaper()
         guard !Task.isCancelled else { return }
         mentionsTask = Task { [weak self] in await self?.prepareMentions() }
+        loop = ObservationLoop { [weak self] in self?.apply() }
+        view.layoutSubtreeIfNeeded()
         if let initialMessage { history.jump(to: initialMessage) }
         justPreloaded = true
     }
@@ -670,11 +658,10 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         guard store.isVisible != visible else { return }
         store.isVisible = visible
         if visible {
-            if justPreloaded && store.chat != nil {
+            if justPreloaded {
                 justPreloaded = false
-                store.markVisibleRead()
+                if store.chat != nil { store.markVisibleRead() }
             } else {
-                justPreloaded = false
                 store.reload()
             }
         }

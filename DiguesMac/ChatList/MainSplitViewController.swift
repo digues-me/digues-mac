@@ -35,7 +35,7 @@ final class MainSplitViewController: NSSplitViewController {
     private var webxdcRouteTask: Task<Void, Never>?
     private weak var loadingChat: ChatViewController?
     private static let cachedChatLimit = 16
-    private static let prewarmChatLimit = 6
+    private static let prewarmChatLimit = 4
     private var chatCache: [Int: ChatViewController] = [:]
     private var chatCacheOrder: [Int] = []
     private var requestedId: Int?
@@ -249,9 +249,13 @@ final class MainSplitViewController: NSSplitViewController {
         chatCache[id] = chat
         chatCacheOrder.removeAll { $0 == id }
         chatCacheOrder.append(id)
-        while chatCacheOrder.count > Self.cachedChatLimit {
+        var attempts = 0
+        while chatCacheOrder.count > Self.cachedChatLimit, attempts < chatCacheOrder.count {
+            attempts += 1
             let evictedId = chatCacheOrder.removeFirst()
-            if evictedId != detailHost.currentChat?.store.chatId {
+            if evictedId == detailHost.currentChat?.store.chatId {
+                chatCacheOrder.append(evictedId)
+            } else {
                 chatCache.removeValue(forKey: evictedId)?.abandonPreload()
             }
         }
@@ -281,9 +285,9 @@ final class MainSplitViewController: NSSplitViewController {
                 return item
             }.prefix(Self.prewarmChatLimit))
         guard !candidates.isEmpty else { return }
-        prewarmTask = Task { [weak self] in
+        prewarmTask = Task(priority: .utility) { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
             for item in candidates {
-                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
                 guard let self, !Task.isCancelled, case .ready(self.accountId) = self.model.phase else { return }
                 guard self.chatCache[item.id] == nil, self.requestedId != item.id,
                     self.chatCache.count < Self.cachedChatLimit
@@ -302,6 +306,7 @@ final class MainSplitViewController: NSSplitViewController {
                 }
                 warm.stopObserving()
                 self.rememberChat(warm)
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
             }
         }
     }
@@ -323,18 +328,17 @@ final class MainSplitViewController: NSSplitViewController {
             return
         }
         if let cached = chatCache[chatId] {
+            let unread =
+                (item?.freshMessageCounter
+                    ?? list.chatStore.rows.compactMap(\.chat).first(where: { $0.id == chatId })?.freshMessageCounter
+                    ?? 0) > 0
+            cached.prepareForReattach(hasUnread: unread && messageId == nil)
             rememberChat(cached)
             detailHost.setChat(cached)
             if let messageId { cached.jump(to: messageId) }
             return
         }
         let next = makeChatController(chatId: chatId, item: item, messageId: messageId)
-        if !Snapshot.isEnabled {
-            next.prepareForImmediateDisplay(in: detailHost.view.bounds.size)
-            rememberChat(next)
-            detailHost.setChat(next)
-            return
-        }
         loadingChat = next
         opening = Task { [weak self, detailHost] in
             await next.preload(in: detailHost.view.bounds.size)
