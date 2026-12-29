@@ -61,7 +61,8 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
     private var resizing: Anchor?
     private var mutating = false
     private var suppressUpdates = false
-    private var suppressNextAnimation = false
+    private var awaitingReattachLoad: Int?
+    private var pendingReattachUnread = false
     private var needsThemeRefresh = false
     private var unreadId: Int?
     private var needsOpeningPosition = true
@@ -175,16 +176,13 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
 
     isolated deinit { loop?.cancel(); themeLoop?.cancel(); playbackLoop?.cancel() }
 
-    /// Clears stale arrival state before reattaching a cached history view, resetting the unread anchor when needed.
+    /// Clears stale arrival state before reattaching a cached history view, resetting the unread anchor once the reload lands.
     func prepareForReattach(hasUnread: Bool) {
         pendingArrivals.removeAll()
-        suppressNextAnimation = true
+        awaitingReattachLoad = store.completedLoads
+        pendingReattachUnread = hasUnread
         table.enumerateAvailableRowViews { rowView, _ in
             (rowView.view(atColumn: 0) as? ChatRowView)?.cancelMotion()
-        }
-        if hasUnread {
-            unreadId = nil
-            needsOpeningPosition = true
         }
     }
 
@@ -432,7 +430,24 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
             if selection.ids != old { refreshSelection() }
         }
         let items = store.historyItems
-        let opening = hasBound && needsOpeningPosition && store.chat != nil && (store.historyReadError == nil || !items.isEmpty)
+        var suppressReattachAnimation = false
+        var waitingForReattachReload = false
+        if let baseline = awaitingReattachLoad {
+            suppressReattachAnimation = true
+            if store.completedLoads != baseline {
+                awaitingReattachLoad = nil
+                if pendingReattachUnread {
+                    pendingReattachUnread = false
+                    unreadId = nil
+                    needsOpeningPosition = true
+                }
+            } else {
+                waitingForReattachReload = true
+            }
+        }
+        let opening =
+            !waitingForReattachReload && hasBound && needsOpeningPosition && store.chat != nil
+            && (store.historyReadError == nil || !items.isEmpty)
         if opening, unreadId == nil {
             unreadId = store.unreadBoundaryId ?? Self.firstUnreadId(in: items)
         }
@@ -456,13 +471,9 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         let nextIds = Set(next.map(\.id))
         // Rows only went away (a deletion): the rest glide into the gap.
         let removal = !old.isEmpty && nextIds.isSubset(of: old.map(\.id)) && nextIds.count < old.count
-        let suppress = suppressNextAnimation
-        if suppress && !old.isEmpty && (old.map(\.id) != next.map(\.id) || opening) {
-            suppressNextAnimation = false
-        }
         let animate =
-            !suppress && (!appended.isEmpty || removal) && !needsOpeningPosition && pendingJump == nil && scrollMotion == nil
-            && window != nil && !PowerSaving.reducesMotion
+            !suppressReattachAnimation && (!appended.isEmpty || removal) && !needsOpeningPosition && pendingJump == nil
+            && scrollMotion == nil && window != nil && !PowerSaving.reducesMotion
         var oldPositions: [String: CGFloat] = [:]
         if animate {
             for index in visibleRows() {

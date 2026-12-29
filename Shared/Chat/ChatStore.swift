@@ -12,7 +12,8 @@ final class ChatStore {
     private(set) var chat: ChatInfo? {
         didSet { if chat?.chatType != oldValue?.chatType { historyItemsRevision += 1 } }
     }
-    private(set) var messages: [ChatMessage] = [] {
+    private(set) var messages: [ChatMessage] = []
+    private(set) var completedLoads = 0 {
         didSet { historyItemsRevision += 1 }
     }
     private(set) var error: String?
@@ -1499,6 +1500,7 @@ final class ChatStore {
             }
             // Publish pinned and messages together so the pinned bar never shifts the history after frame 0.
             if let resolvedPins { pinned = resolvedPins }
+            completedLoads += 1
             messages = loaded + sending
             historyReadError = nil
             error = nil
@@ -1521,7 +1523,6 @@ final class ChatStore {
     func resetUnreadBoundary() {
         opensAtFirstUnread = true
         readUnreadBoundary = false
-        unreadBoundaryId = nil
         includedId = nil
     }
 

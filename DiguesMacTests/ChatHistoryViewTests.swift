@@ -388,7 +388,10 @@ struct ChatHistoryViewTests {
     }
 
     @Test func reattachingACachedChatWithNewUnreadsOpensAtTheUnreadDividerWithoutBurstAnimation() async throws {
-        var initial = try (1...30).map { try ChatHistoryFixture.message($0, from: 12, fields: ["state": 16]) }
+        // Start with an existing unread boundary (id 25) so reopening exercises replacing a prior boundary.
+        var initial = try (1...30).map {
+            try ChatHistoryFixture.message($0, from: 12, fields: ["state": $0 < 25 ? 16 : 10])
+        }
         final class MutableHistoryCore: CoreClient, @unchecked Sendable {
             let base = FakeChatCore()
             var messages: [Int: ChatMessage]
@@ -435,11 +438,17 @@ struct ChatHistoryViewTests {
         let pane = try await pane(core)
         try pane.present()
         defer { pane.window.orderOut(nil) }
+        try #require(pane.store.unreadBoundaryId == 25)
 
-        // Detach and simulate 15 unread messages arriving while another chat was open.
+        // Detach, mark 1..30 read, and simulate 15 new unread messages (31..45) arriving while another chat was open.
         pane.store.resetUnreadBoundary()
         pane.history.prepareForReattach(hasUnread: true)
-        initial.append(contentsOf: try (31...45).map { try ChatHistoryFixture.message($0, from: 12, fields: ["state": 10]) })
+        // Trigger an intermediate layout/update before the reload lands — must NOT consume the pending unread anchor.
+        pane.history.setFrameSize(CGSize(width: 520, height: 360))
+        pane.history.layoutSubtreeIfNeeded()
+        initial =
+            try (1...30).map { try ChatHistoryFixture.message($0, from: 12, fields: ["state": 16]) }
+            + (31...45).map { try ChatHistoryFixture.message($0, from: 12, fields: ["state": 10]) }
         core.update(initial)
         await pane.store.loadNow()
 
@@ -455,7 +464,7 @@ struct ChatHistoryViewTests {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let session = try CoreSession(accountsDir: dir.path)
+        let session = try CoreSession(directory: dir)
         let client = session.client
         let account = try await client.addAccount()
         try await client.setConfig(accountId: account, key: "addr", value: "self@example.org")
