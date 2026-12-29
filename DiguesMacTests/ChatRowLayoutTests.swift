@@ -260,6 +260,28 @@ struct ChatRowLayoutTests {
         #expect(image.minX == large.rect.minX + 9 && image.width == 385 && image.height == floor(385 / 2))
         #expect(large.rect.maxY == image.maxY + 6)
     }
+
+    @Test func chatListCellWithFolderTagsKeepsRowHeightAndMovesGroupSenderInline() throws {
+        let json = """
+            {"id":5,"name":"Team","color":"#5A8DEE","chatType":"Group","summaryText1":"Marta",\
+            "summaryText2":"On my way","summaryStatus":13,"freshMessageCounter":0,"isGroup":true,\
+            "isDeviceTalk":false,"isSelfTalk":false,"isArchived":false,"isPinned":false,\
+            "isMuted":false,"isContactRequest":false}
+            """
+        let item = try JSONDecoder().decode(ChatListItem.self, from: Data(json.utf8))
+        let tag = ChatFolder(title: "Work", color: .blue, includeCategories: [.groups])
+        let cell = ChatListCellView()
+        cell.frame = CGRect(x: 0, y: 0, width: 320, height: MacMetrics.chatListRowHeight)
+        cell.configure(item, tags: [tag])
+        cell.layoutSubtreeIfNeeded()
+
+        #expect(cell.frame.height == 70)
+        #expect(!cell.tagStrip.isHidden)
+        #expect(cell.tagStrip.frame.minY == 48)
+        let fields = cell.subviews.compactMap { $0 as? NSTextField }
+        #expect(fields.contains { $0.stringValue.contains("Marta: On my way") })
+        #expect(cell.accessibilityLabel()?.contains("Work") == true)
+    }
 }
 
 /// A two-reactor 👍 chip and a four-reactor ❤️ chip.

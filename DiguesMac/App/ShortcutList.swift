@@ -63,9 +63,16 @@ final class ShortcutListController: NSViewController {
         }
         let list = NSStackView(views: rows)
         list.orientation = .vertical
-        list.alignment = .width
+        list.alignment = .leading
         list.spacing = 6
         list.edgeInsets = NSEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
+        for row in rows {
+            row.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                row.leadingAnchor.constraint(equalTo: list.leadingAnchor, constant: 16),
+                row.trailingAnchor.constraint(equalTo: list.trailingAnchor, constant: -16),
+            ])
+        }
         let scroll = NSScrollView()
         scroll.documentView = list
         scroll.drawsBackground = false

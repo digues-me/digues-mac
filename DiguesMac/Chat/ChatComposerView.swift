@@ -518,7 +518,7 @@ final class ChatComposerView: NSView, NSTextViewDelegate, NSPopoverDelegate {
         let overflows = textHeight > field.textSlot
         if scroll.hasVerticalScroller != overflows { scroll.hasVerticalScroller = overflows }
         let cardHeight = ChatComposerAccessoryView.height
-        cardClip.frame = CGRect(x: 5, y: field.noticeSpace, width: width - 8, height: field.cardSpace)
+        cardClip.frame = CGRect(x: 5, y: field.noticeSpace, width: width - 10, height: field.cardSpace)
         cardClip.isHidden = field.cardSpace == 0
         let lastCard = CGRect(x: 0, y: field.cardSpace - 5 - cardHeight, width: cardClip.bounds.width, height: cardHeight)
         let showsMessage = buffer?.edit != nil || buffer?.reply != nil

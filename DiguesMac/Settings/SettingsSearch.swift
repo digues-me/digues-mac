@@ -1,8 +1,8 @@
 import Foundation
 
 enum SettingsSection {
-    case profile, profiles, linkDevice, backup, relays, appearance, stickers, privacy, notifications, media, storage, power,
-        language, transcription, advanced, about
+    case profile, profiles, linkDevice, backup, relays, appearance, stickers, privacy, notifications, media, chatFolders, storage,
+        power, language, transcription, advanced, about
 
     var title: String {
         switch self {
@@ -19,6 +19,7 @@ enum SettingsSection {
         case .language: String(localized: "Language")
         case .transcription: String(localized: "Voice & Transcription")
         case .media: String(localized: "Chats and Media")
+        case .chatFolders: String(localized: "Chat Folders")
         case .storage: String(localized: "Data and Storage")
         case .advanced: String(localized: "Advanced")
         case .about: String(localized: "About")
@@ -40,6 +41,7 @@ enum SettingsSection {
         case .language: "globe"
         case .transcription: "waveform"
         case .media: "photo.on.rectangle"
+        case .chatFolders: "folder"
         case .storage: "internaldrive"
         case .advanced: "gearshape.2"
         case .about: "info.circle"
@@ -69,7 +71,7 @@ enum SettingsSearch {
         (String(localized: "Personalization"), [.appearance, .stickers]),
         (
             String(localized: "General"),
-            [.privacy, .power, .language, .transcription, .notifications, .media, .storage, .advanced, .about]
+            [.privacy, .power, .language, .transcription, .notifications, .media, .chatFolders, .storage, .advanced, .about]
         ),
     ]
 
@@ -123,6 +125,11 @@ enum SettingsSearch {
                 Option("Rename"), Option("Delete"),
             ]
         case .media: [Option("Video Quality", "compression bitrate"), Option("Click edges to browse photos and videos")]
+        case .chatFolders:
+            [
+                Option("Create a Folder", "tabs filters organize groups new"), Option("Recommended Folders"),
+                Option("Show Folder Tags", "labels"), Option("Sync with iCloud Drive", "cloud"),
+            ]
         case .storage: [Option("Auto-Download Limit", "attachment bytes automatic download", related: ["File", "Media"])]
         case .advanced: [Option("Go Offline", "network sync pause")]
         case .transcription:

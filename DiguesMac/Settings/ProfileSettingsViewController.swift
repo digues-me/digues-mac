@@ -96,6 +96,7 @@ final class ProfileSettingsViewController: NSViewController, NSTextFieldDelegate
 
         removePhotoButton.title = String(localized: "Remove")
         removePhotoButton.bezelStyle = .push
+        removePhotoButton.isEnabled = false
         removePhotoButton.target = self
         removePhotoButton.action = #selector(removePhoto)
 
@@ -107,6 +108,7 @@ final class ProfileSettingsViewController: NSViewController, NSTextFieldDelegate
         copyAddressButton.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: String(localized: "Copy"))
         copyAddressButton.symbolConfiguration = .init(pointSize: 12, weight: .regular)
         copyAddressButton.isBordered = false
+        copyAddressButton.isHidden = true
         copyAddressButton.toolTip = String(localized: "Copy Address")
         copyAddressButton.target = self
         copyAddressButton.action = #selector(copyAddress)
@@ -149,8 +151,7 @@ final class ProfileSettingsViewController: NSViewController, NSTextFieldDelegate
         grid.rowSpacing = 12
         grid.columnSpacing = 12
         grid.column(at: 0).xPlacement = .trailing
-        grid.column(at: 0).width = 72
-        grid.row(at: 1).yPlacement = .top
+        grid.row(at: 1).rowAlignment = .firstBaseline
 
         statusLabel.font = .systemFont(ofSize: 12)
         statusLabel.textColor = .secondaryLabelColor
@@ -198,6 +199,7 @@ final class ProfileSettingsViewController: NSViewController, NSTextFieldDelegate
             stack.topAnchor.constraint(equalTo: contentContainer.topAnchor, constant: 24),
             stack.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor, constant: 28),
             stack.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor, constant: -28),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: contentContainer.bottomAnchor, constant: -24),
             topRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
             grid.widthAnchor.constraint(equalTo: stack.widthAnchor),
             saveRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
@@ -210,6 +212,7 @@ final class ProfileSettingsViewController: NSViewController, NSTextFieldDelegate
         let label = NSTextField(labelWithString: text)
         label.font = MacTypography.body
         label.textColor = .labelColor
+        label.widthAnchor.constraint(greaterThanOrEqualToConstant: 72).isActive = true
         return label
     }
 

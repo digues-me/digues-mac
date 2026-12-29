@@ -91,8 +91,14 @@ final class QuickSwitcher: NSViewController, NSSearchFieldDelegate, NSTableViewD
         panel.contentViewController = self
         panel.onResign = { [weak self] in self?.close() }
         let frame = parent.frame
-        panel.setFrameOrigin(
-            NSPoint(x: frame.midX - panel.frame.width / 2, y: frame.maxY - frame.height / 4 - panel.frame.height))
+        var origin = NSPoint(x: frame.midX - panel.frame.width / 2, y: frame.maxY - frame.height / 4 - panel.frame.height)
+        if let visible = (parent.screen ?? NSScreen.main)?.visibleFrame.insetBy(dx: 8, dy: 8) {
+            let maxX = max(visible.minX, visible.maxX - panel.frame.width)
+            let maxY = max(visible.minY, visible.maxY - panel.frame.height)
+            origin.x = min(max(origin.x, visible.minX), maxX)
+            origin.y = min(max(origin.y, visible.minY), maxY)
+        }
+        panel.setFrameOrigin(origin)
         parent.addChildWindow(panel, ordered: .above)
         panel.makeKeyAndOrderFront(nil)
     }

@@ -4,6 +4,7 @@ import Chatmail
 /// Sidebar with the chat list and the chat pane.
 @MainActor
 final class MainSplitViewController: NSSplitViewController {
+    let folders: ChatFolderStore
     let list: ChatListViewController
     let sidebar: SidebarViewController
     var minimumPaneWidth: CGFloat {
@@ -25,6 +26,7 @@ final class MainSplitViewController: NSSplitViewController {
     var onBadgeChange: (() -> Void)?
     var onNavigate: (() -> Void)?
     private var routeLoop: ObservationLoop?
+    private var profileAddressLoop: ObservationLoop?
     private var eventToken: UUID?
     private var switching: Task<Void, Never>?
     private var opening: Task<Void, Never>?
@@ -40,7 +42,28 @@ final class MainSplitViewController: NSSplitViewController {
         self.session = session
         self.accountId = accountId
         self.model = model
-        list = ChatListViewController(session: session, accountId: accountId)
+        let temp = ProcessInfo.processInfo.arguments.contains("-DiguesTempStore")
+        let folders =
+            temp
+            ? ChatFolderStore(
+                accountId: accountId,
+                localDirectory: FileManager.default.temporaryDirectory.appending(path: "digues-temp-\(getpid())/ChatFolders"),
+                cloudDirectoryProvider: { nil })
+            : ChatFolderStore(
+                accountId: accountId,
+                profileAddress: model.profiles.profiles.first { $0.id == accountId }?.address)
+        if Snapshot.isEnabled, ProcessInfo.processInfo.arguments.contains("-DiguesSnapshotFolders"), !folders.hasFolders {
+            for preset in RecommendedChatFolder.allCases { folders.addRecommended(preset) }
+            let palette: [ChatFolderColor] = [.blue, .green, .orange]
+            for (index, folder) in folders.folders.prefix(palette.count).enumerated() {
+                var colored = folder
+                colored.color = palette[index]
+                folders.update(colored)
+            }
+            folders.showFolderTags = true
+        }
+        self.folders = folders
+        list = ChatListViewController(session: session, accountId: accountId, folders: folders)
         sidebar = SidebarViewController(chats: list, session: session, accountId: accountId)
         super.init(nibName: nil, bundle: nil)
         splitView = CardSplitView()
@@ -75,9 +98,20 @@ final class MainSplitViewController: NSSplitViewController {
             }
         }
         list.onRequestOpenChat = { [weak self] in self?.open(chatId: $0, messageId: $1) }
+        list.onEditFolder = { [weak self] folder in
+            guard let self else { return }
+            let sheet = ChatFolderEditorSheetController(
+                folders: self.folders, chats: self.list.chatStore, editing: folder)
+            self.presentAsSheet(sheet)
+        }
+        list.onShowFolderSettings = { [weak self] in
+            self?.settingsPane.focusFoldersOnAppear = true
+            self?.showSettings(section: .chatFolders)
+        }
         sidebar.onTabChange = { [weak self] tab in self?.tabChanged(tab) }
         sidebar.settings.onSelect = { [weak self] in self?.settingsPane.select($0, option: $1) }
         sidebar.onOpenChat = { [weak self] in self?.open(chatId: $0) }
+        settingsPane.chatFolders = (folders, list.chatStore)
         ConnectionStatus.shared.refresh(client: session.client, accountId: accountId)
         eventToken = session.macEvents.register { [weak self] event in
             guard let self, event.contextId == self.accountId || event.kind == .overflow else { return }
@@ -92,6 +126,19 @@ final class MainSplitViewController: NSSplitViewController {
             self.model.chatToOpen = nil
             self.handleRoute(route)
         }
+        profileAddressLoop = ObservationLoop { [weak self] in
+            guard let self else { return }
+            let address = self.model.profiles.profiles.first { $0.id == self.accountId }?.address
+            self.folders.updateProfileAddress(address)
+            self.folders.syncNow()
+        }
+        folders.syncNow()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(appDidBecomeActive), name: NSApplication.didBecomeActiveNotification, object: nil)
+    }
+
+    @objc private func appDidBecomeActive() {
+        folders.syncNow()
     }
 
     override func viewDidLayout() {
@@ -324,11 +371,13 @@ final class MainSplitViewController: NSSplitViewController {
     }
 
     isolated deinit {
+        NotificationCenter.default.removeObserver(self, name: NSApplication.didBecomeActiveNotification, object: nil)
         if let eventToken { session.macEvents.unregister(eventToken) }
         opening?.cancel()
         switching?.cancel()
         webxdcRouteTask?.cancel()
         routeLoop?.cancel()
+        profileAddressLoop?.cancel()
     }
 
     required init?(coder: NSCoder) { nil }

@@ -27,7 +27,9 @@ import Sparkle
     @objc optional func selectNextChat(_ sender: Any?)
     @objc optional func selectPreviousChat(_ sender: Any?)
     @objc optional func jumpToChat(_ sender: Any?)
+    @objc optional func jumpToFolder(_ sender: Any?)
     @objc optional func openSavedMessages(_ sender: Any?)
+    @objc optional func openArchivedChats(_ sender: Any?)
     @objc optional func switchProfile(_ sender: Any?)
     @objc optional func toggleChatInfo(_ sender: Any?)
     @objc optional func toggleReadChat(_ sender: Any?)
@@ -183,9 +185,25 @@ enum MainMenu {
             item.tag = index
         }
         menu.addItem(submenu(jumpMenu))
+
+        let folderMenu = NSMenu(title: String(localized: "Jump to Folder"))
+        for index in 0..<9 {
+            let item = folderMenu.addItem(
+                withTitle: String(localized: "All Chats"),
+                action: #selector(DiguesMenuActions.jumpToFolder(_:)),
+                keyEquivalent: "\(index + 1)")
+            item.keyEquivalentModifierMask = [.command, .option]
+            item.tag = index
+        }
+        menu.addItem(submenu(folderMenu))
+
         menu.addItem(
             withTitle: String(localized: "Saved Messages"),
             action: #selector(DiguesMenuActions.openSavedMessages(_:)), keyEquivalent: "0")
+        let archived = menu.addItem(
+            withTitle: String(localized: "Archived Chats"),
+            action: #selector(DiguesMenuActions.openArchivedChats(_:)), keyEquivalent: "A")
+        archived.keyEquivalentModifierMask = [.command, .shift]
         let profileMenu = NSMenu(title: String(localized: "Switch Profile"))
         for index in 0..<9 {
             let item = profileMenu.addItem(

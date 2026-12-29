@@ -25,6 +25,7 @@ final class BotHeaderAvatarView: NSView {
     private var powerObserver: NSObjectProtocol?
     private var motionObserver: NSObjectProtocol?
     private var isAnimatingBreathing = false
+    private var breathingSize: CGSize = .zero
     private var isAnimatingRing = false
 
     override var isFlipped: Bool { true }
@@ -351,10 +352,13 @@ final class BotHeaderAvatarView: NSView {
     }
 
     private func updateBreathing(active: Bool) {
-        guard active != isAnimatingBreathing else { return }
-        isAnimatingBreathing = active
         guard let hostLayer = clipView.layer else { return }
         if active {
+            let size = clipView.bounds.size
+            guard size.width > 0, size.height > 0 else { return }
+            guard !isAnimatingBreathing || breathingSize != size else { return }
+            isAnimatingBreathing = true
+            breathingSize = size
             let cx = clipView.bounds.midX
             let cy = clipView.bounds.midY
             var scaled = CATransform3DMakeTranslation(cx, cy, 0)
@@ -368,7 +372,9 @@ final class BotHeaderAvatarView: NSView {
             scale.autoreverses = true
             scale.repeatCount = .infinity
             hostLayer.add(scale, forKey: "botHeaderBreathing")
-        } else {
+        } else if isAnimatingBreathing {
+            isAnimatingBreathing = false
+            breathingSize = .zero
             hostLayer.removeAnimation(forKey: "botHeaderBreathing")
         }
     }
@@ -376,6 +382,7 @@ final class BotHeaderAvatarView: NSView {
     private func stopBreathing() {
         guard isAnimatingBreathing else { return }
         isAnimatingBreathing = false
+        breathingSize = .zero
         clipView.layer?.removeAnimation(forKey: "botHeaderBreathing")
     }
 

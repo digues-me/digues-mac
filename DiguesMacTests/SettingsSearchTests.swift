@@ -1,4 +1,5 @@
 import AppKit
+import Chatmail
 import Foundation
 import Testing
 
@@ -13,6 +14,22 @@ struct SettingsSearchTests {
             ])
         #expect(SettingsSearch.rows(for: " ").contains(.destination(.backup, nil)))
         #expect(SettingsSearch.rows(for: "zzzzzz").isEmpty)
+        let folderResults = SettingsSearch.rows(for: "folder tags")
+        #expect(folderResults.contains(.destination(.chatFolders, String(localized: "Show Folder Tags"))))
+    }
+
+    @MainActor
+    @Test func chatFoldersSearchOptionsMatchControlsWhenStoreIsPresent() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Digues-search-folders-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let defaults = try #require(UserDefaults(suiteName: "search-folders-\(UUID().uuidString)"))
+        let folders = ChatFolderStore(accountId: 1, defaults: defaults, localDirectory: dir, cloudDirectoryProvider: { nil })
+        let chats = ChatListStore(client: MockRPCClient(), accountId: 1)
+        let pane = SettingsDetailViewController(model: AppModel(), onBadgePreferenceChanged: {})
+        pane.chatFolders = (folders, chats)
+        pane.select(.chatFolders)
+        let missing = SettingsSearch.options(.chatFolders).map(\.title).filter { pane.control(titled: $0) == nil }
+        #expect(missing.isEmpty)
     }
 
     /// Profile and Link a Device only build their controls for a signed-in profile, so they are not covered here.

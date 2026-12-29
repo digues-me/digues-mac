@@ -10,6 +10,8 @@ final class SettingsDetailViewController: NSViewController {
     private let document = FlippedView()
     private var stack: [NSViewController] = []
     private(set) var section: SettingsSection?
+    var chatFolders: (store: ChatFolderStore, chats: ChatListStore)?
+    var focusFoldersOnAppear = false
 
     init(model: AppModel, onBadgePreferenceChanged: @escaping () -> Void) {
         self.model = model
@@ -52,17 +54,20 @@ final class SettingsDetailViewController: NSViewController {
             if let client = model.client, case .ready(let id) = model.phase, model.calls.call == nil {
                 page = QRCodeSheetController(client: client, accountId: id, mode: .linkDevice(model), embedded: true)
             } else {
-                let info = NSViewController()
-                let form = SettingsForm()
-                form.note(
+                page = notePage(
                     model.calls.call != nil
                         ? String(localized: "Finish the call before changing profiles.")
                         : String(localized: "Create or sign in to a profile first."))
-                info.view = form.page()
-                page = info
             }
         case .backup: page = BackupSettingsViewController(model: model)
         case .media: page = GeneralSettingsViewController(.media, model: model)
+        case .chatFolders:
+            let focus = focusFoldersOnAppear
+            focusFoldersOnAppear = false
+            page =
+                chatFolders.map {
+                    ChatFoldersSettingsViewController(folders: $0.store, chats: $0.chats, focusTableOnAppear: focus)
+                } ?? notePage(String(localized: "Create or sign in to a profile first."))
         case .storage: page = GeneralSettingsViewController(.storage, model: model)
         case .advanced: page = GeneralSettingsViewController(.advanced, model: model)
         case .power: page = GeneralSettingsViewController(.power, model: model)
@@ -81,6 +86,14 @@ final class SettingsDetailViewController: NSViewController {
         page.title = section.title
         stack = [page]
         display(page)
+    }
+
+    private func notePage(_ text: String) -> NSViewController {
+        let info = NSViewController()
+        let form = SettingsForm()
+        form.note(text)
+        info.view = form.page()
+        return info
     }
 
     private func reveal(_ option: String) {

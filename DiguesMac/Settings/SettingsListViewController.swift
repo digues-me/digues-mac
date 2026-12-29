@@ -141,7 +141,7 @@ final class SettingsListViewController: NSViewController, NSTableViewDataSource,
         label.translatesAutoresizingMaskIntoConstraints = false
         switch rows[row] {
         case .offline:
-            return OfflineSettingsCell()
+            return OfflineSettingsCell(accent: colors.accent)
         case .heading(let title):
             cell = NSTableCellView()
             cell.addSubview(label)
@@ -211,11 +211,11 @@ private final class OfflineSettingsCell: NSTableCellView {
     private let toggle = NSSwitch()
     private var observation: ObservationLoop?
 
-    init() {
+    init(accent: NSColor) {
         super.init(frame: .zero)
         let title = String(localized: "Go Offline")
         let icon = NSImageView(image: NSImage(systemSymbolName: "airplane", accessibilityDescription: nil) ?? NSImage())
-        icon.contentTintColor = .controlAccentColor
+        icon.contentTintColor = accent
         icon.symbolConfiguration = .init(pointSize: 16, weight: .regular)
         let label = NSTextField(labelWithString: title)
         label.font = MacTypography.chatListTitle
@@ -228,6 +228,7 @@ private final class OfflineSettingsCell: NSTableCellView {
             addSubview(view)
             view.centerYAnchor.constraint(equalTo: centerYAnchor).isActive = true
         }
+        self.imageView = icon
         NSLayoutConstraint.activate([
             icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             icon.widthAnchor.constraint(equalToConstant: 24),

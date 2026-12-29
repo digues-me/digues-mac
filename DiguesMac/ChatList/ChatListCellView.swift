@@ -62,6 +62,7 @@ final class ChatListCellView: NSTableCellView, SidebarThemedCell {
     private let date = NSTextField(labelWithString: "")
     private let sender = NSTextField(labelWithString: "")
     private let preview = NSTextField(wrappingLabelWithString: "")
+    let tagStrip = FolderTagStrip()
     private let mediaThumb = ChatListMediaThumbView()
     private let badge = UnreadBadge()
     private let pin = NSImageView()
@@ -69,6 +70,7 @@ final class ChatListCellView: NSTableCellView, SidebarThemedCell {
     private var item: ChatListItem?
     private var mediaPreview: ChatListMediaPreview?
     private var selfName: String?
+    private var tags: [ChatFolder] = []
     private var thumbTask: Task<Void, Never>?
     private static let thumbSide: CGFloat = 15
     private static let thumbGap: CGFloat = 5
@@ -76,6 +78,7 @@ final class ChatListCellView: NSTableCellView, SidebarThemedCell {
         didSet {
             deliveryStatus.colors = colors
             badge.colors = colors
+            tagStrip.colors = colors
             applyColors()
         }
     }
@@ -111,7 +114,10 @@ final class ChatListCellView: NSTableCellView, SidebarThemedCell {
         pin.image = Self.pinImage
         pin.imageScaling = .scaleNone
 
-        for view in [avatar, title, deviceBadge, muteIcon, deliveryStatus, date, sender, preview, mediaThumb, badge, pin]
+        tagStrip.isHidden = true
+        for view in [
+            avatar, title, deviceBadge, muteIcon, deliveryStatus, date, sender, preview, tagStrip, mediaThumb, badge, pin,
+        ]
             as [NSView]
         {
             addSubview(view)
@@ -143,10 +149,15 @@ final class ChatListCellView: NSTableCellView, SidebarThemedCell {
         return image
     }()
 
-    func configure(_ item: ChatListItem, selfName: String? = nil, mediaPreview: ChatListMediaPreview? = nil) {
+    func configure(
+        _ item: ChatListItem, selfName: String? = nil, mediaPreview: ChatListMediaPreview? = nil, tags: [ChatFolder] = []
+    ) {
         self.item = item
         self.selfName = selfName
         self.mediaPreview = mediaPreview
+        self.tags = tags
+        tagStrip.tags = tags
+        tagStrip.isHidden = tags.isEmpty
         avatar.show(item)
         title.stringValue = item.name
         deviceBadge.isHidden = !item.isDeviceTalk
@@ -192,7 +203,9 @@ final class ChatListCellView: NSTableCellView, SidebarThemedCell {
     }
 
     override func accessibilityLabel() -> String? {
-        [title.stringValue, preview.stringValue, date.stringValue].filter { !$0.isEmpty }.joined(separator: ", ")
+        ([title.stringValue, preview.stringValue, date.stringValue] + tags.map(\.title))
+            .filter { !$0.isEmpty }
+            .joined(separator: ", ")
     }
 
     override func accessibilityPerformPress() -> Bool {
@@ -226,10 +239,13 @@ final class ChatListCellView: NSTableCellView, SidebarThemedCell {
         pin.contentTintColor = isSelected ? colors.selectedText : colors.pin
         deliveryStatus.isSelected = isSelected
         badge.isSelected = isSelected
-        sender.stringValue = senderOnOwnLine ? item?.summaryText1 ?? "" : ""
+        tagStrip.isSelected = isSelected
+        let hasTags = !tags.isEmpty
+        let showsSeparateSender = senderOnOwnLine && !hasTags
+        sender.stringValue = showsSeparateSender ? item?.summaryText1 ?? "" : ""
         sender.textColor = isSelected ? colors.selectedText : colors.title
-        sender.isHidden = !senderOnOwnLine
-        preview.maximumNumberOfLines = senderOnOwnLine ? 1 : 2
+        sender.isHidden = !showsSeparateSender
+        preview.maximumNumberOfLines = (showsSeparateSender || hasTags) ? 1 : 2
         preview.attributedStringValue = previewText
         mediaThumb.setPlaceholderColor(
             isSelected ? colors.selectedText.withAlphaComponent(0.2) : colors.rowText.withAlphaComponent(0.16))
@@ -267,9 +283,12 @@ final class ChatListCellView: NSTableCellView, SidebarThemedCell {
             return NSAttributedString(string: actionPreview, attributes: [.font: font, .foregroundColor: body])
         }
         let text = NSMutableAttributedString()
-        // Only a draft keeps an inline prefix: a group's sender has its own line, a one-to-one chat shows the text bare.
+        // Only a draft (or a group sender collapsed onto the preview line for folder tags) keeps an inline prefix.
         if isDraft, !item.summaryText1.isEmpty {
             let prefix = isSelected ? colors.selectedText : NSColor.systemRed
+            text.append(NSAttributedString(string: item.summaryText1 + ": ", attributes: [.foregroundColor: prefix]))
+        } else if !tags.isEmpty, senderOnOwnLine {
+            let prefix = isSelected ? colors.selectedText : colors.title
             text.append(NSAttributedString(string: item.summaryText1 + ": ", attributes: [.foregroundColor: prefix]))
         } else if item.summaryText1.isEmpty, item.isContactRequest {
             let prefix = isSelected ? colors.selectedText : colors.accent
@@ -345,7 +364,11 @@ final class ChatListCellView: NSTableCellView, SidebarThemedCell {
         let trailing = badge.isHidden ? (pin.isHidden ? 0 : 22) : badgeSize.width + 6
         let previewWidth = max(0, right - trailing - textX)
         let previewMinY: CGFloat
-        if senderOnOwnLine {
+        if !tags.isEmpty {
+            preview.frame = flipFrameForRTL(CGRect(x: textX, y: 29, width: previewWidth, height: 17))
+            tagStrip.frame = flipFrameForRTL(CGRect(x: textX, y: 48, width: previewWidth, height: 15))
+            previewMinY = 29
+        } else if senderOnOwnLine {
             sender.frame = flipFrameForRTL(CGRect(x: textX, y: 29, width: previewWidth, height: 17))
             preview.frame = flipFrameForRTL(CGRect(x: textX, y: 46, width: previewWidth, height: 17))
             previewMinY = 46
@@ -783,5 +806,62 @@ final class ArchiveLinkCellView: NSTableCellView, SidebarThemedCell {
         chevron.frame = CGRect(x: x, y: floor(mid - arrow.height / 2), width: arrow.width, height: arrow.height)
         badge.frame = CGRect(
             x: chevron.frame.maxX + 6, y: floor(mid - badgeSize.height / 2), width: badgeSize.width, height: badgeSize.height)
+    }
+}
+
+/// Compact horizontal strip of up to 3 colored uppercase folder tag pills plus "+N" overflow, drawn directly.
+@MainActor
+final class FolderTagStrip: NSView {
+    private static let font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+    private static let maxVisible = 3
+
+    var tags: [ChatFolder] = [] { didSet { if tags != oldValue { needsDisplay = true } } }
+    var isSelected = false { didSet { if isSelected != oldValue { needsDisplay = true } } }
+    var colors = SidebarColors.initial { didSet { if colors != oldValue { needsDisplay = true } } }
+
+    override var isFlipped: Bool { true }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard !tags.isEmpty else { return }
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let visible = tags.prefix(Self.maxVisible)
+        let overflow = max(0, tags.count - Self.maxVisible)
+        var x: CGFloat = 0
+        let gap: CGFloat = 5
+        let height = bounds.height
+
+        for folder in visible {
+            guard let color = folder.color else { continue }
+            let fg: NSColor = isSelected ? colors.selectedText : NSColor(color.color(isDark: dark))
+            let bg: NSColor =
+                isSelected ? colors.selectedText.withAlphaComponent(0.22) : NSColor(color.tagBackground(isDark: dark))
+            let drawn = drawPill(text: folder.title.uppercased(), x: x, height: height, fg: fg, bg: bg)
+            guard drawn > 0 else { return }
+            x += drawn + gap
+        }
+        if overflow > 0 {
+            let fg: NSColor = isSelected ? colors.selectedText : colors.secondary
+            let bg: NSColor =
+                isSelected ? colors.selectedText.withAlphaComponent(0.22) : colors.secondary.withAlphaComponent(0.12)
+            _ = drawPill(text: "+\(overflow)", x: x, height: height, fg: fg, bg: bg)
+        }
+    }
+
+    private func drawPill(text: String, x: CGFloat, height: CGFloat, fg: NSColor, bg: NSColor) -> CGFloat {
+        let attrs: [NSAttributedString.Key: Any] = [.font: Self.font, .foregroundColor: fg]
+        let size = (text as NSString).size(withAttributes: attrs)
+        let pillWidth = ceil(size.width) + 8
+        guard x + pillWidth <= bounds.width + 0.5 else { return 0 }
+        let rect = CGRect(x: x, y: 0, width: pillWidth, height: height)
+        bg.setFill()
+        NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4).fill()
+        let textY = floor((height - size.height) / 2)
+        (text as NSString).draw(at: NSPoint(x: x + 4, y: textY), withAttributes: attrs)
+        return pillWidth
     }
 }

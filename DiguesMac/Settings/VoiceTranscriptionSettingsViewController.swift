@@ -19,6 +19,7 @@ final class VoiceTranscriptionSettingsViewController: NSViewController, NSTextFi
     private var styleViews: [NSView] = []
     private var serverViews: [NSView] = []
     private let httpNote = NSTextField(wrappingLabelWithString: TranscriptionSettings.plainHTTPWarning)
+    private var rowLabels: [NSTextField] = []
     private var ttsToggle: SettingsToggle?
     private var ttsViews: [NSView] = []
     private var testTask: Task<Void, Never>?
@@ -48,16 +49,18 @@ final class VoiceTranscriptionSettingsViewController: NSViewController, NSTextFi
 
         stylePreview.font = .preferredFont(forTextStyle: .subheadline)
         stylePreview.textColor = .secondaryLabelColor
-        stylePreview.preferredMaxLayoutWidth = 540
+        stylePreview.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         form.addArrangedSubview(stylePreview)
+        stylePreview.widthAnchor.constraint(equalTo: form.widthAnchor).isActive = true
 
         let styleNote = NSTextField(
             wrappingLabelWithString: String(
                 localized: "Applies to messages you dictate. Voice messages you receive stay as they are."))
         styleNote.font = .preferredFont(forTextStyle: .subheadline)
         styleNote.textColor = .secondaryLabelColor
-        styleNote.preferredMaxLayoutWidth = 540
+        styleNote.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         form.addArrangedSubview(styleNote)
+        styleNote.widthAnchor.constraint(equalTo: form.widthAnchor).isActive = true
         styleViews = [styleRow, stylePreview, styleNote]
         updateStyleState()
 
@@ -117,18 +120,20 @@ final class VoiceTranscriptionSettingsViewController: NSViewController, NSTextFi
             wrappingLabelWithString: String(localized: "API keys stay in the Keychain on this device."))
         keyNote.font = .preferredFont(forTextStyle: .subheadline)
         keyNote.textColor = .secondaryLabelColor
-        keyNote.preferredMaxLayoutWidth = 540
+        keyNote.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         httpNote.font = .preferredFont(forTextStyle: .subheadline)
         httpNote.textColor = .systemOrange
-        httpNote.preferredMaxLayoutWidth = 540
+        httpNote.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let serverHeading = NSTextField(labelWithString: String(localized: "Server"))
         serverHeading.font = .preferredFont(forTextStyle: .headline)
         if let last = form.arrangedSubviews.last { form.setCustomSpacing(24, after: last) }
         serverViews = [serverHeading, urlRow, modelRow, keyRow, testRow, keyNote]
         for row in serverViews { form.addArrangedSubview(row) }
+        keyNote.widthAnchor.constraint(equalTo: form.widthAnchor).isActive = true
         form.insertArrangedSubview(httpNote, at: form.arrangedSubviews.firstIndex(of: urlRow).map { $0 + 1 } ?? 0)
+        httpNote.widthAnchor.constraint(equalTo: form.widthAnchor).isActive = true
         form.addArrangedSubview(scanQRButton)
 
         let ttsHeading = NSTextField(labelWithString: String(localized: "Read Aloud"))
@@ -143,11 +148,17 @@ final class VoiceTranscriptionSettingsViewController: NSViewController, NSTextFi
             wrappingLabelWithString: String(localized: "Uses your server for Speak, with automatic language detection."))
         ttsNote.font = .preferredFont(forTextStyle: .subheadline)
         ttsNote.textColor = .secondaryLabelColor
-        ttsNote.preferredMaxLayoutWidth = 540
+        ttsNote.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         ttsViews = [ttsHeading, ttsToggle, ttsNote]
         form.setCustomSpacing(24, after: scanQRButton)
         for row in ttsViews { form.addArrangedSubview(row) }
+        ttsNote.widthAnchor.constraint(equalTo: form.widthAnchor).isActive = true
 
+        if let first = rowLabels.first {
+            for label in rowLabels.dropFirst() {
+                label.widthAnchor.constraint(equalTo: first.widthAnchor).isActive = true
+            }
+        }
         updateServerVisibility()
         view = form.page()
     }
@@ -161,7 +172,8 @@ final class VoiceTranscriptionSettingsViewController: NSViewController, NSTextFi
     private func labeledRow(_ title: String, _ control: NSControl, width: CGFloat? = 260) -> NSStackView {
         control.setAccessibilityLabel(title)
         let label = NSTextField(labelWithString: title)
-        label.widthAnchor.constraint(equalToConstant: 64).isActive = true
+        label.widthAnchor.constraint(greaterThanOrEqualToConstant: 72).isActive = true
+        rowLabels.append(label)
         let row = NSStackView(views: [label, control])
         row.spacing = 12
         if let width { control.widthAnchor.constraint(equalToConstant: width).isActive = true }

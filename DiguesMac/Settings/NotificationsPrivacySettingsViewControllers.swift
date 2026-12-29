@@ -33,6 +33,7 @@ final class NotificationsSettingsViewController: NSViewController {
         permissionLabel.textColor = .secondaryLabelColor
 
         permissionButton.bezelStyle = .push
+        permissionButton.isHidden = true
         permissionButton.target = self
         permissionButton.action = #selector(permissionButtonTapped)
 
@@ -69,6 +70,7 @@ final class NotificationsSettingsViewController: NSViewController {
             stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 24),
             stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 28),
             stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -28),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: root.bottomAnchor, constant: -24),
             permissionRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
             divider.widthAnchor.constraint(equalTo: stack.widthAnchor),
             note.widthAnchor.constraint(equalTo: stack.widthAnchor),
@@ -244,7 +246,7 @@ final class PrivacySettingsViewController: NSViewController {
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 8
-        stack.setCustomSpacing(14, after: readReceiptsNote)
+        stack.setCustomSpacing(16, after: readReceiptsNote)
         stack.setCustomSpacing(16, after: linkPreviewsNote)
         stack.setCustomSpacing(16, after: cleanReceivedLinksNote)
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -254,6 +256,7 @@ final class PrivacySettingsViewController: NSViewController {
             stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 24),
             stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 28),
             stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -28),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: root.bottomAnchor, constant: -24),
             readReceiptsNote.widthAnchor.constraint(equalTo: stack.widthAnchor),
             linkPreviewsNote.widthAnchor.constraint(equalTo: stack.widthAnchor),
             cleanReceivedLinksNote.widthAnchor.constraint(equalTo: stack.widthAnchor),

@@ -50,6 +50,9 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
     private let session: CoreSession
     let accountId: Int
     private let store: ChatListStore
+    var chatStore: ChatListStore { store }
+    let folders: ChatFolderStore
+    private(set) var folderTab: ChatFolderTabId = .allChats
     private let contactsStore: ContactsStore
     private var archivedStore: ChatListStore?
     private let search: ChatListSearch
@@ -105,6 +108,8 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
     private var rows: [ChatListStore.Row] = []
     /// Media previews last applied to `rows`, so preview-only changes reconfigure just those visible cells.
     private var renderedMediaPreviews: [Int: ChatListMediaPreview] = [:]
+    /// Folder tags last applied to `rows`, so tag-only changes reconfigure visible cells without reloading.
+    private var renderedFolderTags: [Int: [ChatFolder]] = [:]
     /// Rows currently rendered in search mode.
     private var searchRows: [SearchRow] = []
     private var renderedQuery: String?
@@ -131,16 +136,23 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
     var onUnreadChanged: ((Int) -> Void)?
     /// The same count for the Chats tab, which the Dock hook doesn't share.
     var onChatsBadge: ((Int) -> Void)? { didSet { onChatsBadge?(store.unread) } }
+    /// Called from a folder pill's context menu to edit that folder.
+    var onEditFolder: ((ChatFolder) -> Void)?
+    /// Called from a folder pill's context menu to open Chat Folders settings.
+    var onShowFolderSettings: (() -> Void)?
 
-    // Header: "Chats" with compose, or "Archived Chats" with back and mark-all-read; search under it in the main list.
+    // Header: "Chats" with archive and compose, or "Archived Chats" with back and mark-all-read; search under it in the main list.
     private let composeButton = NSButton()
+    private let archiveButton = NSButton()
     private let backButton = NSButton()
     private let archiveReadAllButton = NSButton()
-    private lazy var header = SidebarHeader(back: backButton, trailing: [archiveReadAllButton, composeButton])
+    private lazy var header = SidebarHeader(back: backButton, trailing: [archiveReadAllButton, archiveButton, composeButton])
     private let scopes = NSSegmentedControl()
     private var labelledScopesWidth: CGFloat = 0
     private var searchField: NSSearchField { header.search }
     private var headerHeight: NSLayoutConstraint?
+    let folderBar = ChatFolderTabBar()
+    private var folderBarHeight: NSLayoutConstraint?
 
     // Main table & empty/error states
     private let tableView = SidebarTableView()
@@ -149,15 +161,17 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
     private let emptyContainer = NSStackView()
     private let emptyIcon = NSImageView()
     private let emptyLabel = NSTextField(wrappingLabelWithString: "")
+    private let emptyDetail = NSTextField(wrappingLabelWithString: "")
     private let emptyActionButton = NSButton()
 
     // Context menu state
     private let rowMenu = NSMenu()
     private var contextMenuItem: ChatListItem?
 
-    init(session: CoreSession, accountId: Int, defaults: UserDefaults = .standard) {
+    init(session: CoreSession, accountId: Int, folders: ChatFolderStore, defaults: UserDefaults = .standard) {
         self.session = session
         self.accountId = accountId
+        self.folders = folders
         self.defaults = defaults
         archiveMode = defaults.string(forKey: ArchiveMode.key(accountId)).flatMap(ArchiveMode.init) ?? .normal
         store = ChatListStore(client: session.client, accountId: accountId)
@@ -178,6 +192,7 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
         }
         loops = [
             ObservationLoop { [weak self] in self?.applyMainRows() },
+            ObservationLoop { [weak self] in self?.applyFolders() },
             ObservationLoop { [weak self] in self?.applyConnection() },
             ObservationLoop { [weak self] in self?.applyLoaded() },
             ObservationLoop { [weak self] in self?.applyUnread() },
@@ -224,7 +239,7 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
 
     /// Visible chats in the active list (excluding the Archived Chats link row), for ⌘1–9 and menu titles.
     var visibleChats: [ChatListItem] {
-        activeStore.rows.compactMap(\.chat)
+        mode == .archived ? (archivedStore?.rows ?? []).compactMap(\.chat) : mainRows.compactMap(\.chat)
     }
 
     var selectedChatItem: ChatListItem? {
@@ -261,15 +276,19 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
         scopes.target = self
         scopes.action = #selector(changeScope)
         scopes.selectedSegment = 0
+        folderBar.onSelect = { [weak self] tab in self?.selectFolderTab(tab) }
+        folderBar.menuFor = { [weak self] tab in self?.folderTabMenu(for: tab) }
         buildEmptyState()
 
-        for subview in [header, scopes, scrollView, emptyContainer] as [NSView] {
+        for subview in [header, scopes, folderBar, scrollView, emptyContainer] as [NSView] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(subview)
         }
 
         let height = header.heightAnchor.constraint(equalToConstant: SidebarHeader.height)
         headerHeight = height
+        let barHeight = folderBar.heightAnchor.constraint(equalToConstant: 0)
+        folderBarHeight = barHeight
         NSLayoutConstraint.activate([
             header.topAnchor.constraint(equalTo: view.topAnchor),
             header.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -278,7 +297,13 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
 
             scopes.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             scopes.bottomAnchor.constraint(equalTo: header.bottomAnchor, constant: -5),
-            scrollView.topAnchor.constraint(equalTo: header.bottomAnchor),
+
+            folderBar.topAnchor.constraint(equalTo: header.bottomAnchor),
+            folderBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            folderBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            barHeight,
+
+            scrollView.topAnchor.constraint(equalTo: folderBar.bottomAnchor),
             scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -291,6 +316,7 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
 
         self.view = view
         updateHeaderMode()
+        applyFolders()
         updateEmptyState()
     }
 
@@ -308,6 +334,13 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
         composeButton.target = self
         composeButton.action = #selector(showComposeMenu(_:))
 
+        archiveButton.image = NSImage(
+            systemSymbolName: "archivebox", accessibilityDescription: String(localized: "Archived Chats"))
+        archiveButton.toolTip = String(localized: "Archived Chats")
+        archiveButton.target = self
+        archiveButton.action = #selector(openArchivedChats)
+        archiveButton.isHidden = true
+
         backButton.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: String(localized: "Back"))
         backButton.toolTip = String(localized: "Back to Chats")
         backButton.target = self
@@ -323,8 +356,10 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
     private func buildTable() {
         tableView.onColors = { [weak self] colors in
             self?.composeButton.contentTintColor = colors.accent
+            self?.archiveButton.contentTintColor = colors.accent
             self?.backButton.contentTintColor = colors.accent
             self?.archiveReadAllButton.contentTintColor = colors.accent
+            self?.folderBar.colors = colors
             self?.onColors?(colors)
         }
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("chat"))
@@ -376,12 +411,17 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
         emptyLabel.textColor = .secondaryLabelColor
         emptyLabel.alignment = .center
 
+        emptyDetail.font = .preferredFont(forTextStyle: .subheadline)
+        emptyDetail.textColor = .tertiaryLabelColor
+        emptyDetail.alignment = .center
+        emptyDetail.isHidden = true
+
         emptyActionButton.bezelStyle = .push
         emptyActionButton.controlSize = .regular
         emptyActionButton.target = self
         emptyActionButton.action = #selector(emptyActionTapped)
 
-        for subview in [emptyIcon, emptyLabel, emptyActionButton] as [NSView] {
+        for subview in [emptyIcon, emptyLabel, emptyDetail, emptyActionButton] as [NSView] {
             emptyContainer.addArrangedSubview(subview)
         }
     }
@@ -534,16 +574,144 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
         onChatsBadge?(unread)
     }
 
+    func selectFolderTab(_ tab: ChatFolderTabId) {
+        if tab == folderTab {
+            if !rows.isEmpty { tableView.scrollRowToVisible(0) }
+            return
+        }
+        guard folders.orderedTabs.contains(tab) else { return }
+        folderTab = tab
+        updateFolderPills()
+        guard mode == .main else { return }
+        rows = mainRows
+        tableView.reloadData()
+        restoreSelection(notify: false)
+        updateEmptyState()
+        if !rows.isEmpty { tableView.scrollRowToVisible(0) }
+    }
+
+    func selectFolderTab(at index: Int) {
+        let tabs = folders.orderedTabs
+        guard folders.hasFolders, tabs.indices.contains(index) else { return }
+        onReveal?()
+        if mode == .search { exitSearch() }
+        if mode == .archived { exitArchivedMode() }
+        selectFolderTab(tabs[index])
+    }
+
+    private func folderTabMenu(for tab: ChatFolderTabId) -> NSMenu? {
+        guard case .folder(let id) = tab, let folder = folders.folder(id: id) else { return nil }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let edit = addMenuItem(
+            to: menu, title: String(localized: "Edit Folder"), symbol: "pencil", action: #selector(contextEditFolder(_:)))
+        edit.representedObject = folder
+        addMenuItem(
+            to: menu, title: String(localized: "Reorder Folders"), symbol: "arrow.up.arrow.down",
+            action: #selector(contextReorderFolders))
+        menu.addItem(.separator())
+        let delete = addMenuItem(
+            to: menu, title: String(localized: "Delete Folder"), symbol: "trash", action: #selector(contextDeleteFolder(_:)))
+        delete.representedObject = id
+        return menu
+    }
+
+    @objc private func contextEditFolder(_ sender: NSMenuItem) {
+        guard let folder = sender.representedObject as? ChatFolder else { return }
+        onEditFolder?(folder)
+    }
+
+    @objc private func contextReorderFolders() {
+        onShowFolderSettings?()
+    }
+
+    @objc private func contextDeleteFolder(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID else { return }
+        folders.delete(id)
+    }
+
     private var mainRows: [ChatListStore.Row] {
+        if case .folder = folderTab, folders.hasFolders {
+            return folders.filteredRows(from: store.rows, archivedChats: store.archivedChats, for: folderTab)
+        }
         let all = store.rows
         if archiveMode == .hidden, !archiveRevealed, case .archive? = all.first { return Array(all.dropFirst()) }
         return all
+    }
+
+    private func applyFolders() {
+        _ = (folders.folders, folders.tabOrder, folders.showFolderTags, store.rows, store.archivedChats)
+        if !folders.orderedTabs.contains(folderTab) {
+            folderTab = .allChats
+        }
+        updateFolderBar()
+        updateFolderPills()
+        applyMainRows()
+        refreshChangedFolderTags()
+    }
+
+    private func updateFolderBar() {
+        let visible = folders.hasFolders && mode == .main && !isCompact
+        folderBar.isHidden = !visible
+        folderBarHeight?.constant = visible ? ChatFolderTabBar.height : 0
+    }
+
+    private func updateFolderPills() {
+        guard folders.hasFolders else {
+            folderBar.update(pills: [], selected: .allChats)
+            return
+        }
+        let pills: [ChatFolderTabBar.Pill] = folders.orderedTabs.compactMap { tab in
+            let badge = folders.unreadBadge(in: store.rows, archivedChats: store.archivedChats, for: tab)
+            switch tab {
+            case .allChats:
+                return ChatFolderTabBar.Pill(
+                    id: .allChats, title: String(localized: "All"), unread: badge.count,
+                    hasUnmuted: badge.hasUnmuted, dot: nil)
+            case .folder(let id):
+                guard let folder = folders.folder(id: id) else { return nil }
+                return ChatFolderTabBar.Pill(
+                    id: tab, title: folder.title, unread: badge.count, hasUnmuted: badge.hasUnmuted, dot: folder.color)
+            }
+        }
+        folderBar.update(pills: pills, selected: folderTab)
+    }
+
+    private func refreshChangedFolderTags() {
+        guard isViewLoaded, mode == .main else { return }
+        let previous = renderedFolderTags
+        var current: [Int: [ChatFolder]] = [:]
+        for row in rows {
+            if case .chat(let item) = row {
+                current[item.id] = folders.tags(for: item)
+            }
+        }
+        renderedFolderTags = current
+        guard previous != current else { return }
+        let visible = tableView.rows(in: tableView.visibleRect)
+        guard visible.length > 0 else { return }
+        for index in visible.location..<(visible.location + visible.length) where rows.indices.contains(index) {
+            guard case .chat(let item) = rows[index], previous[item.id] != current[item.id],
+                let cell = tableView.view(atColumn: 0, row: index, makeIfNecessary: false) as? ChatListCellView
+            else { continue }
+            cell.configure(
+                item, selfName: selfName(), mediaPreview: activeStore.mediaPreview(for: item.id),
+                tags: current[item.id] ?? [])
+        }
+    }
+
+    private var hasArchivedChats: Bool {
+        if !store.archivedChats.isEmpty { return true }
+        if case .archive? = store.rows.first { return true }
+        return false
     }
 
     private func applyMainRows() {
         let new = mainRows
         let top = store.archivedTop
         let previews = store.mediaPreviews
+        archiveButton.isHidden = mode != .main || !hasArchivedChats
+        header.needsLayout = true
         guard mode == .main else { return }
         applyStoreRows(new)
         refreshChangedMediaCells(to: previews)
@@ -576,7 +744,7 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
             guard case .chat(let item) = rows[index], previous[item.id] != previews[item.id],
                 let cell = tableView.view(atColumn: 0, row: index, makeIfNecessary: false) as? ChatListCellView
             else { continue }
-            cell.configure(item, selfName: selfName(), mediaPreview: previews[item.id])
+            cell.configure(item, selfName: selfName(), mediaPreview: previews[item.id], tags: folders.tags(for: item))
         }
     }
 
@@ -646,8 +814,9 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
         if let cell = cell as? SidebarAvatarCell { cell.show(row); return }
         switch row {
         case .chat(let item):
+            let tags = mode == .main ? folders.tags(for: item) : []
             (cell as? ChatListCellView)?.configure(
-                item, selfName: selfName(), mediaPreview: activeStore.mediaPreview(for: item.id))
+                item, selfName: selfName(), mediaPreview: activeStore.mediaPreview(for: item.id), tags: tags)
         case .archive(let unread, _):
             (cell as? ArchiveLinkCellView)?.configure(unread: unread)
             (cell as? ArchiveRowCellView)?.configure(unread: unread, top: store.archivedTop)
@@ -655,7 +824,9 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
     }
 
     @objc private func archiveScrolled() {
-        guard mode == .main, archiveMode == .hidden, !updatingArchive, case .archive? = store.rows.first else { return }
+        guard mode == .main, folderTab == .allChats, archiveMode == .hidden, !updatingArchive,
+            case .archive? = store.rows.first
+        else { return }
         let clip = scrollView.contentView
         let y = clip.bounds.minY
         let height = MacMetrics.chatListRowHeight
@@ -717,12 +888,14 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
         header.isHidden = isCompact
         searchField.isHidden = isArchived || isCompact
         composeButton.isHidden = isArchived
+        archiveButton.isHidden = mode != .main || !hasArchivedChats
         backButton.isHidden = !isArchived
         header.title.stringValue = isArchived ? String(localized: "Archived Chats") : String(localized: "Chats")
         archiveReadAllButton.isHidden = !isArchived || (archivedStore?.unread ?? 0) == 0
         scopes.isHidden = mode != .search || isCompact
         headerHeight?.constant = isCompact ? SidebarHeader.titleRow : header.preferredHeight + (scopes.isHidden ? 0 : 30)
         header.needsLayout = true
+        updateFolderBar()
         applyConnection()
     }
 
@@ -754,6 +927,13 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
         archivedStore = archive
         archivedLoop = ObservationLoop { [weak self] in self?.applyArchivedRows() }
         return archive
+    }
+
+    @objc func openArchivedChats() {
+        onReveal?()
+        if mode == .search { exitSearch() }
+        if mode == .archived { return }
+        enterArchivedMode()
     }
 
     private func enterArchivedMode() {
@@ -905,7 +1085,13 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
                     symbol: "exclamationmark.triangle",
                     message: error,
                     actionTitle: String(localized: "Retry"))
-            } else if store.isLoaded, store.rows.isEmpty {
+            } else if store.isLoaded, case .folder = folderTab, rows.isEmpty {
+                showEmpty(
+                    symbol: "folder",
+                    message: String(localized: "No chats in this folder"),
+                    detail: String(localized: "Add chats to this folder or change its filters in Chat Folders."),
+                    actionTitle: nil)
+            } else if store.isLoaded, folderTab == .allChats, store.rows.isEmpty {
                 showEmpty(
                     symbol: "bubble.left.and.bubble.right",
                     message: String(localized: "No chats yet"),
@@ -942,9 +1128,15 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
         }
     }
 
-    private func showEmpty(symbol: String, message: String, actionTitle: String?) {
+    private func showEmpty(symbol: String, message: String, detail: String? = nil, actionTitle: String?) {
         emptyIcon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         emptyLabel.stringValue = message
+        if let detail {
+            emptyDetail.stringValue = detail
+            emptyDetail.isHidden = false
+        } else {
+            emptyDetail.isHidden = true
+        }
         if let actionTitle {
             emptyActionButton.title = actionTitle
             emptyActionButton.isHidden = false
@@ -1483,6 +1675,29 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
                 title: unread ? String(localized: "Mark as Read") : String(localized: "Mark as Unread"),
                 symbol: unread ? "checkmark.message" : "message.badge",
                 action: #selector(contextToggleRead))
+            if folders.hasFolders, mode == .main {
+                switch folderTab {
+                case .allChats:
+                    let parent = addMenuItem(
+                        to: menu, title: String(localized: "Add to Folder"), symbol: "folder.badge.plus", action: nil)
+                    let submenu = NSMenu(title: String(localized: "Add to Folder"))
+                    for tab in folders.orderedTabs {
+                        guard case .folder(let id) = tab, let folder = folders.folder(id: id) else { continue }
+                        let folderItem = NSMenuItem(
+                            title: folder.title, action: #selector(contextToggleFolder(_:)), keyEquivalent: "")
+                        folderItem.target = self
+                        folderItem.representedObject = id
+                        folderItem.state = folder.matches(item) ? .on : .off
+                        submenu.addItem(folderItem)
+                    }
+                    parent.submenu = submenu
+                case .folder(let id):
+                    let remove = addMenuItem(
+                        to: menu, title: String(localized: "Remove from Folder"), symbol: "folder.badge.minus",
+                        action: #selector(contextRemoveFromFolder(_:)))
+                    remove.representedObject = id
+                }
+            }
             menu.addItem(.separator())
             addMenuItem(
                 to: menu,
@@ -1613,6 +1828,16 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
     @objc private func contextToggleRead() {
         guard let item = contextMenuItem else { return }
         activeStore.toggleRead(item)
+    }
+
+    @objc private func contextToggleFolder(_ sender: NSMenuItem) {
+        guard let item = contextMenuItem, let id = sender.representedObject as? UUID else { return }
+        folders.toggleChat(item, in: id)
+    }
+
+    @objc private func contextRemoveFromFolder(_ sender: NSMenuItem) {
+        guard let item = contextMenuItem, let id = sender.representedObject as? UUID else { return }
+        folders.removeChat(item, from: id)
     }
 
     @objc private func contextToggleArchive() {

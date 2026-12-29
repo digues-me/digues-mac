@@ -354,13 +354,18 @@ final class NewGroupSheetController: NSViewController, NSTableViewDataSource, NS
         buttons.alignment = .centerY
         buttons.spacing = 8
 
-        for subview in [title, nameField, searchField, countLabel, scroll, errorLabel, buttons] as [NSView] {
+        let footerStack = NSStackView(views: [errorLabel, buttons])
+        footerStack.orientation = .vertical
+        footerStack.alignment = .leading
+        footerStack.spacing = 8
+
+        for subview in [title, nameField, searchField, countLabel, scroll, footerStack] as [NSView] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(subview)
         }
 
         NSLayoutConstraint.activate([
-            title.topAnchor.constraint(equalTo: root.topAnchor, constant: 18),
+            title.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
             title.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
 
             nameField.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 12),
@@ -377,15 +382,14 @@ final class NewGroupSheetController: NSViewController, NSTableViewDataSource, NS
             scroll.topAnchor.constraint(equalTo: countLabel.bottomAnchor, constant: 6),
             scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-            scroll.bottomAnchor.constraint(equalTo: errorLabel.topAnchor, constant: -8),
+            scroll.bottomAnchor.constraint(equalTo: footerStack.topAnchor, constant: -12),
 
-            errorLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-            errorLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-            errorLabel.bottomAnchor.constraint(equalTo: buttons.topAnchor, constant: -8),
+            errorLabel.widthAnchor.constraint(equalTo: footerStack.widthAnchor),
+            buttons.widthAnchor.constraint(equalTo: footerStack.widthAnchor),
 
-            buttons.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-            buttons.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-            buttons.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
+            footerStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+            footerStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            footerStack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
         ])
 
         view = root
@@ -559,10 +563,10 @@ final class NewChannelSheetController: NSViewController, NSTextFieldDelegate {
         root.addSubview(stack)
 
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 20),
+            stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
             stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-            stack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -18),
+            stack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
             nameField.widthAnchor.constraint(equalTo: stack.widthAnchor),
             note.widthAnchor.constraint(equalTo: stack.widthAnchor),
             errorLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
@@ -663,7 +667,7 @@ final class NewContactSheetController: NSViewController, NSTextFieldDelegate {
 
         let sources = NSStackView(views: [paste, scan, pick])
         sources.orientation = .horizontal
-        sources.distribution = .fillEqually
+        sources.distribution = .fillProportionally
         sources.spacing = 8
 
         let note = NSTextField(
@@ -704,10 +708,10 @@ final class NewContactSheetController: NSViewController, NSTextFieldDelegate {
         root.addSubview(stack)
 
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 20),
+            stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
             stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-            stack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -18),
+            stack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
             linkField.widthAnchor.constraint(equalTo: stack.widthAnchor),
             sources.widthAnchor.constraint(equalTo: stack.widthAnchor),
             note.widthAnchor.constraint(equalTo: stack.widthAnchor),

@@ -114,9 +114,11 @@ final class BotConfigSheetController: NSViewController {
     private let contentHost = NSView()
 
     // Scrollable content container
-    private let scrollView = NSScrollView()
+    private let scrollView = OverlayScrollView()
     private let documentContainer = FlippedView()
-    private let contentStack = NSStackView()
+    private let contentStack = FullWidthStackView(spacing: 16, insets: NSEdgeInsets(top: 16, left: 20, bottom: 24, right: 20))
+    private var lastRenderedRoute: Route?
+    private var lastRenderedTab: Tab?
 
     // Document editor view (retained while editing to avoid cursor loss on unrelated store refreshes)
     private var activeEditorView: BotConfigDocumentEditorView?
@@ -295,11 +297,6 @@ final class BotConfigSheetController: NSViewController {
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.documentView = documentContainer
 
-        contentStack.orientation = .vertical
-        contentStack.alignment = .width
-        contentStack.spacing = 16
-        contentStack.edgeInsets = NSEdgeInsets(top: 16, left: 20, bottom: 24, right: 20)
-        contentStack.translatesAutoresizingMaskIntoConstraints = false
         documentContainer.addSubview(contentStack)
 
         documentContainer.translatesAutoresizingMaskIntoConstraints = false
@@ -343,7 +340,6 @@ final class BotConfigSheetController: NSViewController {
             scrollView.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor),
             scrollView.bottomAnchor.constraint(equalTo: contentHost.bottomAnchor),
 
-            documentContainer.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor),
             documentContainer.leadingAnchor.constraint(equalTo: scrollView.contentView.leadingAnchor),
             documentContainer.trailingAnchor.constraint(equalTo: scrollView.contentView.trailingAnchor),
             documentContainer.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
@@ -674,6 +670,11 @@ final class BotConfigSheetController: NSViewController {
         activeEditorDocId = nil
         scrollView.isHidden = false
 
+        let preserveScroll = lastRenderedRoute == route && lastRenderedTab == selectedTab
+        let savedOrigin = scrollView.contentView.bounds.origin
+        lastRenderedRoute = route
+        lastRenderedTab = selectedTab
+
         for arranged in contentStack.arrangedSubviews {
             contentStack.removeArrangedSubview(arranged)
             arranged.removeFromSuperview()
@@ -710,13 +711,24 @@ final class BotConfigSheetController: NSViewController {
                 renderDiscoveringState()
             }
         }
+
+        documentContainer.layoutSubtreeIfNeeded()
+        if preserveScroll {
+            let constrained = scrollView.contentView.constrainBoundsRect(
+                CGRect(origin: savedOrigin, size: scrollView.contentView.bounds.size))
+            scrollView.contentView.scroll(to: constrained.origin)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        } else {
+            scrollView.contentView.scroll(to: .zero)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
     }
 
     // MARK: - Root Muse Profile
 
     private func renderRootProfile(snapshot: BotConfigSnapshot, messageId: Int) {
-        contentStack.addArrangedSubview(makeProfileHeader(snapshot: snapshot))
-        contentStack.addArrangedSubview(makeTabBar())
+        contentStack.addFullWidth(makeProfileHeader(snapshot: snapshot))
+        contentStack.addFullWidth(makeTabBar())
 
         if let notice = snapshot.notice, !notice.isEmpty {
             let noticeCard = makeCardContainer()
@@ -726,18 +738,13 @@ final class BotConfigSheetController: NSViewController {
             label.translatesAutoresizingMaskIntoConstraints = false
             noticeCard.addSubview(label)
             NSLayoutConstraint.activate([
-                label.topAnchor.constraint(equalTo: noticeCard.topAnchor, constant: 10),
-                label.leadingAnchor.constraint(equalTo: noticeCard.leadingAnchor, constant: 14),
-                label.trailingAnchor.constraint(equalTo: noticeCard.trailingAnchor, constant: -14),
-                label.bottomAnchor.constraint(equalTo: noticeCard.bottomAnchor, constant: -10),
+                label.topAnchor.constraint(equalTo: noticeCard.topAnchor, constant: 12),
+                label.leadingAnchor.constraint(equalTo: noticeCard.leadingAnchor, constant: 16),
+                label.trailingAnchor.constraint(equalTo: noticeCard.trailingAnchor, constant: -16),
+                label.bottomAnchor.constraint(equalTo: noticeCard.bottomAnchor, constant: -12),
             ])
-            contentStack.addArrangedSubview(noticeCard)
+            contentStack.addFullWidth(noticeCard)
         }
-
-        let sectionTitle = NSTextField(labelWithString: selectedTab.title)
-        sectionTitle.font = NSFont.systemFont(ofSize: 18, weight: .bold)
-        sectionTitle.textColor = .labelColor
-        contentStack.addArrangedSubview(sectionTitle)
 
         switch selectedTab {
         case .identity:
@@ -829,11 +836,17 @@ final class BotConfigSheetController: NSViewController {
         refreshUI()
     }
 
+    func selectTabForEval(_ index: Int) {
+        guard let next = Tab(rawValue: index), next != selectedTab else { return }
+        selectedTab = next
+        refreshUI()
+    }
+
     // MARK: - Tab 1: Identity
 
     private func renderIdentitySection(snapshot: BotConfigSnapshot, messageId: Int) {
         if snapshot.documents.isEmpty {
-            contentStack.addArrangedSubview(
+            contentStack.addFullWidth(
                 makeEmptyStateCard(
                     symbol: "sparkles",
                     title: String(localized: "No documents shared"),
@@ -842,101 +855,57 @@ final class BotConfigSheetController: NSViewController {
             return
         }
 
-        let soulDoc = snapshot.documents.first(where: { $0.id == "soul" })
-        let memoryDoc = snapshot.documents.first(where: { $0.id == "memory" })
-        let otherDocs = snapshot.documents.filter { $0.id != "soul" && $0.id != "memory" }
+        let card = makeCardContainer()
+        let list = FullWidthStackView()
+        card.addSubview(list)
+        pinEdges(list, to: card)
 
-        if soulDoc != nil || memoryDoc != nil {
-            let row = NSStackView()
-            row.orientation = .horizontal
-            row.distribution = .fillEqually
-            row.spacing = 12
-            if let soulDoc {
-                row.addArrangedSubview(
-                    makeDocumentCard(
-                        doc: soulDoc,
-                        messageId: messageId,
-                        title: "SOUL",
-                        subtitle: String(localized: "Personality"),
-                        symbol: "heart.fill",
-                        colors: [
-                            NSColor(red: 0.39, green: 0.21, blue: 0.67, alpha: 1),
-                            NSColor(red: 0.57, green: 0.36, blue: 0.78, alpha: 1),
-                        ],
-                        minHeight: 124
-                    ))
-            }
-            if let memoryDoc {
-                row.addArrangedSubview(
-                    makeDocumentCard(
-                        doc: memoryDoc,
-                        messageId: messageId,
-                        title: "MEMORY",
-                        subtitle: String(localized: "What it remembers"),
-                        symbol: "bubble.left.fill",
-                        colors: [
-                            NSColor(red: 0.29, green: 0.44, blue: 0.16, alpha: 1),
-                            NSColor(red: 0.48, green: 0.53, blue: 0.15, alpha: 1),
-                        ],
-                        minHeight: 124
-                    ))
-            }
-            contentStack.addArrangedSubview(row)
+        for (idx, doc) in snapshot.documents.enumerated() {
+            if idx > 0 { list.addFullWidth(makeRowDivider()) }
+            list.addFullWidth(makeDocumentRow(doc: doc, messageId: messageId))
         }
-
-        for doc in otherDocs {
-            let isRules = doc.id == "rules"
-            contentStack.addArrangedSubview(
-                makeDocumentCard(
-                    doc: doc,
-                    messageId: messageId,
-                    title: isRules ? "RULES" : doc.name.replacingOccurrences(of: ".md", with: "").uppercased(),
-                    subtitle: isRules ? String(localized: "Limits & behavior") : doc.name,
-                    symbol: isRules ? "list.bullet.rectangle.fill" : "doc.text.fill",
-                    colors: [
-                        NSColor(red: 0.14, green: 0.34, blue: 0.70, alpha: 1),
-                        NSColor(red: 0.23, green: 0.52, blue: 0.78, alpha: 1),
-                    ],
-                    minHeight: 92
-                ))
-        }
+        contentStack.addFullWidth(card)
     }
 
-    private func makeDocumentCard(
-        doc: BotConfigDocument,
-        messageId: Int,
-        title: String,
-        subtitle: String,
-        symbol: String,
-        colors: [NSColor],
-        minHeight: CGFloat
-    ) -> NSView {
+    private func makeDocumentRow(doc: BotConfigDocument, messageId: Int) -> NSView {
         let pending = configStore.isPending(accountId: accountId, messageId: messageId, target: "doc:\(doc.id)")
         let preview = BotConfigFormatting.documentPreview(doc.content)
-        let card = BotConfigGradientCard(
-            title: title,
+        let symbol: String =
+            switch doc.id {
+            case "soul": "heart"
+            case "memory": "brain.head.profile"
+            case "rules": "list.bullet.rectangle"
+            default: "doc.text"
+            }
+        let subtitle: String? =
+            switch doc.id {
+            case "soul": String(localized: "Personality")
+            case "memory": String(localized: "What it remembers")
+            case "rules": String(localized: "Limits & behavior")
+            default: nil
+            }
+        let row = BotConfigDocumentRow(
+            title: BotConfigFormatting.documentTitle(for: doc),
             subtitle: subtitle,
             preview: preview,
             symbol: symbol,
             readOnly: !doc.editable,
-            pending: pending,
-            colors: colors,
-            minHeight: minHeight
+            pending: pending
         )
-        card.onTap = { [weak self] in
+        row.onTap = { [weak self] in
             guard let self else { return }
             route = .document(doc.id)
             exitDocEditing()
             refreshUI()
         }
-        return card
+        return row
     }
 
     // MARK: - Tab 2: Routines
 
     private func renderRoutinesSection(snapshot: BotConfigSnapshot, messageId: Int) {
         if snapshot.routines.isEmpty {
-            contentStack.addArrangedSubview(
+            contentStack.addFullWidth(
                 makeEmptyStateCard(
                     symbol: "clock",
                     title: String(localized: "No routines yet"),
@@ -946,24 +915,15 @@ final class BotConfigSheetController: NSViewController {
         }
 
         let card = makeCardContainer()
-        let list = NSStackView()
-        list.orientation = .vertical
-        list.alignment = .width
-        list.spacing = 0
-        list.translatesAutoresizingMaskIntoConstraints = false
+        let list = FullWidthStackView()
         card.addSubview(list)
-        NSLayoutConstraint.activate([
-            list.topAnchor.constraint(equalTo: card.topAnchor),
-            list.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-            list.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-            list.bottomAnchor.constraint(equalTo: card.bottomAnchor),
-        ])
+        pinEdges(list, to: card)
 
         for (idx, routine) in snapshot.routines.enumerated() {
-            if idx > 0 { list.addArrangedSubview(makeRowDivider()) }
-            list.addArrangedSubview(makeRoutineRow(routine: routine, seq: snapshot.seq, messageId: messageId))
+            if idx > 0 { list.addFullWidth(makeRowDivider()) }
+            list.addFullWidth(makeRoutineRow(routine: routine, seq: snapshot.seq, messageId: messageId))
         }
-        contentStack.addArrangedSubview(card)
+        contentStack.addFullWidth(card)
     }
 
     private func makeRoutineRow(routine: BotConfigRoutine, seq: Int, messageId: Int) -> NSView {
@@ -972,18 +932,15 @@ final class BotConfigSheetController: NSViewController {
         let rowError = configStore.error(accountId: accountId, messageId: messageId, target: target)
         let enabled = routineEnabled(routine, messageId: messageId)
 
-        let container = NSStackView()
-        container.orientation = .vertical
-        container.alignment = .width
-        container.spacing = 4
-        container.edgeInsets = NSEdgeInsets(top: 10, left: 14, bottom: 10, right: 14)
+        let container = FullWidthStackView(spacing: 4, insets: NSEdgeInsets(top: 12, left: 16, bottom: 12, right: 16))
 
         let row = NSStackView()
         row.orientation = .horizontal
         row.alignment = .centerY
-        row.spacing = 10
+        row.spacing = 12
 
         let textButton = BotConfigClickableRowView()
+        textButton.translatesAutoresizingMaskIntoConstraints = false
         textButton.onClick = { [weak self] in
             self?.openRoutineDetail(routine: routine, snapshotSeq: seq)
         }
@@ -998,6 +955,7 @@ final class BotConfigSheetController: NSViewController {
         nameLabel.font = MacTypography.chatListTitle
         nameLabel.textColor = .labelColor
         nameLabel.maximumNumberOfLines = 2
+        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         textStack.addArrangedSubview(nameLabel)
 
         if let summary = routine.summary, !summary.isEmpty {
@@ -1005,6 +963,7 @@ final class BotConfigSheetController: NSViewController {
             summaryLabel.font = MacTypography.chatListDate
             summaryLabel.textColor = .secondaryLabelColor
             summaryLabel.lineBreakMode = .byTruncatingTail
+            summaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             textStack.addArrangedSubview(summaryLabel)
         }
 
@@ -1024,7 +983,7 @@ final class BotConfigSheetController: NSViewController {
             textStack.topAnchor.constraint(equalTo: textButton.topAnchor),
             textStack.leadingAnchor.constraint(equalTo: textButton.leadingAnchor),
             textStack.bottomAnchor.constraint(equalTo: textButton.bottomAnchor),
-            chevron.leadingAnchor.constraint(greaterThanOrEqualTo: textStack.trailingAnchor, constant: 6),
+            chevron.leadingAnchor.constraint(greaterThanOrEqualTo: textStack.trailingAnchor, constant: 8),
             chevron.trailingAnchor.constraint(equalTo: textButton.trailingAnchor),
             chevron.centerYAnchor.constraint(equalTo: textButton.centerYAnchor),
         ])
@@ -1045,13 +1004,13 @@ final class BotConfigSheetController: NSViewController {
         toggle.setAccessibilityLabel(routine.label)
         row.addArrangedSubview(toggle)
 
-        container.addArrangedSubview(row)
+        container.addFullWidth(row)
 
         if let rowError {
             let errLabel = NSTextField(wrappingLabelWithString: rowError)
             errLabel.font = MacTypography.chatHeaderStatus
             errLabel.textColor = .systemRed
-            container.addArrangedSubview(errLabel)
+            container.addFullWidth(errLabel)
         }
         return container
     }
@@ -1112,7 +1071,7 @@ final class BotConfigSheetController: NSViewController {
     private func renderPermissionsSection(snapshot: BotConfigSnapshot, messageId: Int) {
         let perms = allPermissions(in: snapshot)
         if perms.isEmpty {
-            contentStack.addArrangedSubview(
+            contentStack.addFullWidth(
                 makeEmptyStateCard(
                     symbol: "checkmark.shield",
                     title: String(localized: "No permanent permissions"),
@@ -1122,35 +1081,22 @@ final class BotConfigSheetController: NSViewController {
         }
 
         let card = makeCardContainer()
-        let list = NSStackView()
-        list.orientation = .vertical
-        list.alignment = .width
-        list.spacing = 0
-        list.translatesAutoresizingMaskIntoConstraints = false
+        let list = FullWidthStackView()
         card.addSubview(list)
-        NSLayoutConstraint.activate([
-            list.topAnchor.constraint(equalTo: card.topAnchor),
-            list.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-            list.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-            list.bottomAnchor.constraint(equalTo: card.bottomAnchor),
-        ])
+        pinEdges(list, to: card)
 
         for (idx, perm) in perms.enumerated() {
-            if idx > 0 { list.addArrangedSubview(makeRowDivider()) }
+            if idx > 0 { list.addFullWidth(makeRowDivider()) }
             let target = perm.isLegacy ? "setting:\(perm.id)" : "perm:\(perm.id)"
             let pending = configStore.isPending(accountId: accountId, messageId: messageId, target: target)
             let rowError = configStore.error(accountId: accountId, messageId: messageId, target: target)
 
-            let container = NSStackView()
-            container.orientation = .vertical
-            container.alignment = .width
-            container.spacing = 4
-            container.edgeInsets = NSEdgeInsets(top: 10, left: 14, bottom: 10, right: 14)
+            let container = FullWidthStackView(spacing: 4, insets: NSEdgeInsets(top: 12, left: 16, bottom: 12, right: 16))
 
             let row = NSStackView()
             row.orientation = .horizontal
             row.alignment = .centerY
-            row.spacing = 10
+            row.spacing = 12
 
             let labels = NSStackView()
             labels.orientation = .vertical
@@ -1159,6 +1105,7 @@ final class BotConfigSheetController: NSViewController {
             let title = NSTextField(wrappingLabelWithString: perm.label)
             title.font = MacTypography.chatListTitle
             title.textColor = .labelColor
+            title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             labels.addArrangedSubview(title)
             if let grantedAt = perm.grantedAt, let date = BotConfigFormatting.parseISO(grantedAt) {
                 let dateLabel = NSTextField(labelWithString: BotConfigFormatting.shortDate(date))
@@ -1168,6 +1115,10 @@ final class BotConfigSheetController: NSViewController {
             }
             labels.setContentHuggingPriority(.defaultLow, for: .horizontal)
             row.addArrangedSubview(labels)
+
+            let spacer = NSView()
+            spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            row.addArrangedSubview(spacer)
 
             if pending {
                 let spinner = NSProgressIndicator()
@@ -1184,23 +1135,24 @@ final class BotConfigSheetController: NSViewController {
                 row.addArrangedSubview(revoke)
             }
 
-            container.addArrangedSubview(row)
+            container.addFullWidth(row)
 
             if let rowError {
                 let errLabel = NSTextField(wrappingLabelWithString: rowError)
                 errLabel.font = MacTypography.chatHeaderStatus
                 errLabel.textColor = .systemRed
-                container.addArrangedSubview(errLabel)
+                container.addFullWidth(errLabel)
             }
-            list.addArrangedSubview(container)
+            list.addFullWidth(container)
         }
-        contentStack.addArrangedSubview(card)
+        contentStack.addFullWidth(card)
 
         let footer = NSTextField(
             wrappingLabelWithString: String(localized: "Actions this bot can run without asking for approval each time."))
         footer.font = MacTypography.chatListDate
         footer.textColor = .secondaryLabelColor
-        contentStack.addArrangedSubview(footer)
+        footer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        contentStack.addFullWidth(footer)
     }
 
     private func confirmRevoke(_ item: PendingRevokePermission) {
@@ -1241,7 +1193,7 @@ final class BotConfigSheetController: NSViewController {
     private func renderSettingsSection(snapshot: BotConfigSnapshot, messageId: Int) {
         let items = regularSettings(in: snapshot)
         if items.isEmpty && snapshot.commands.isEmpty {
-            contentStack.addArrangedSubview(
+            contentStack.addFullWidth(
                 makeEmptyStateCard(
                     symbol: "gearshape",
                     title: String(localized: "No settings available"),
@@ -1252,49 +1204,29 @@ final class BotConfigSheetController: NSViewController {
 
         if !items.isEmpty {
             let card = makeCardContainer()
-            let list = NSStackView()
-            list.orientation = .vertical
-            list.alignment = .width
-            list.spacing = 0
-            list.translatesAutoresizingMaskIntoConstraints = false
+            let list = FullWidthStackView()
             card.addSubview(list)
-            NSLayoutConstraint.activate([
-                list.topAnchor.constraint(equalTo: card.topAnchor),
-                list.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-                list.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-                list.bottomAnchor.constraint(equalTo: card.bottomAnchor),
-            ])
+            pinEdges(list, to: card)
             for (idx, setting) in items.enumerated() {
-                if idx > 0 { list.addArrangedSubview(makeRowDivider()) }
-                list.addArrangedSubview(makeSettingRow(setting: setting, seq: snapshot.seq, messageId: messageId))
+                if idx > 0 { list.addFullWidth(makeRowDivider()) }
+                list.addFullWidth(makeSettingRow(setting: setting, seq: snapshot.seq, messageId: messageId))
             }
-            contentStack.addArrangedSubview(card)
+            contentStack.addFullWidth(card)
         }
 
         if !snapshot.commands.isEmpty {
-            let header = NSTextField(labelWithString: String(localized: "Commands"))
-            header.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
-            header.textColor = .secondaryLabelColor
-            contentStack.addArrangedSubview(header)
+            let header = makeSectionHeader(String(localized: "Commands"))
+            contentStack.addFullWidth(header)
 
             let card = makeCardContainer()
-            let list = NSStackView()
-            list.orientation = .vertical
-            list.alignment = .width
-            list.spacing = 0
-            list.translatesAutoresizingMaskIntoConstraints = false
+            let list = FullWidthStackView()
             card.addSubview(list)
-            NSLayoutConstraint.activate([
-                list.topAnchor.constraint(equalTo: card.topAnchor),
-                list.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-                list.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-                list.bottomAnchor.constraint(equalTo: card.bottomAnchor),
-            ])
+            pinEdges(list, to: card)
             for (idx, cmd) in snapshot.commands.enumerated() {
-                if idx > 0 { list.addArrangedSubview(makeRowDivider()) }
-                list.addArrangedSubview(makeCommandRow(cmd: cmd))
+                if idx > 0 { list.addFullWidth(makeRowDivider()) }
+                list.addFullWidth(makeCommandRow(cmd: cmd))
             }
-            contentStack.addArrangedSubview(card)
+            contentStack.addFullWidth(card)
         }
     }
 
@@ -1303,22 +1235,23 @@ final class BotConfigSheetController: NSViewController {
         let pending = configStore.isPending(accountId: accountId, messageId: messageId, target: target)
         let rowError = configStore.error(accountId: accountId, messageId: messageId, target: target)
 
-        let container = NSStackView()
-        container.orientation = .vertical
-        container.alignment = .width
-        container.spacing = 6
-        container.edgeInsets = NSEdgeInsets(top: 10, left: 14, bottom: 10, right: 14)
+        let container = FullWidthStackView(spacing: 6, insets: NSEdgeInsets(top: 12, left: 16, bottom: 12, right: 16))
 
         let row = NSStackView()
         row.orientation = .horizontal
         row.alignment = .centerY
-        row.spacing = 10
+        row.spacing = 12
 
         let label = NSTextField(wrappingLabelWithString: setting.label)
         label.font = MacTypography.chatListTitle
         label.textColor = .labelColor
         label.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         row.addArrangedSubview(label)
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        row.addArrangedSubview(spacer)
 
         if pending {
             let spinner = NSProgressIndicator()
@@ -1369,7 +1302,7 @@ final class BotConfigSheetController: NSViewController {
             row.addArrangedSubview(popup)
         }
 
-        container.addArrangedSubview(row)
+        container.addFullWidth(row)
 
         if let rowError {
             let errRow = NSStackView()
@@ -1386,7 +1319,7 @@ final class BotConfigSheetController: NSViewController {
             }
             errRow.addArrangedSubview(errLabel)
             errRow.addArrangedSubview(dismissBtn)
-            container.addArrangedSubview(errRow)
+            container.addFullWidth(errRow)
         }
 
         return container
@@ -1418,8 +1351,7 @@ final class BotConfigSheetController: NSViewController {
         let row = NSStackView()
         row.orientation = .horizontal
         row.alignment = .centerY
-        row.spacing = 10
-        row.edgeInsets = NSEdgeInsets(top: 10, left: 14, bottom: 10, right: 14)
+        row.spacing = 12
         row.translatesAutoresizingMaskIntoConstraints = false
 
         let labels = NSStackView()
@@ -1449,10 +1381,15 @@ final class BotConfigSheetController: NSViewController {
             descLabel.font = MacTypography.chatListDate
             descLabel.textColor = .secondaryLabelColor
             descLabel.maximumNumberOfLines = 2
+            descLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             labels.addArrangedSubview(descLabel)
         }
         labels.setContentHuggingPriority(.defaultLow, for: .horizontal)
         row.addArrangedSubview(labels)
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        row.addArrangedSubview(spacer)
 
         if isCopied {
             let badge = NSStackView()
@@ -1479,10 +1416,10 @@ final class BotConfigSheetController: NSViewController {
 
         clickable.addSubview(row)
         NSLayoutConstraint.activate([
-            row.topAnchor.constraint(equalTo: clickable.topAnchor),
-            row.leadingAnchor.constraint(equalTo: clickable.leadingAnchor),
-            row.trailingAnchor.constraint(equalTo: clickable.trailingAnchor),
-            row.bottomAnchor.constraint(equalTo: clickable.bottomAnchor),
+            row.topAnchor.constraint(equalTo: clickable.topAnchor, constant: 12),
+            row.leadingAnchor.constraint(equalTo: clickable.leadingAnchor, constant: 16),
+            row.trailingAnchor.constraint(equalTo: clickable.trailingAnchor, constant: -16),
+            row.bottomAnchor.constraint(equalTo: clickable.bottomAnchor, constant: -12),
         ])
         return clickable
     }
@@ -1499,7 +1436,7 @@ final class BotConfigSheetController: NSViewController {
         spinner.controlSize = .regular
         spinner.startAnimation(nil)
         box.addArrangedSubview(spinner)
-        contentStack.addArrangedSubview(box)
+        contentStack.addFullWidth(box)
     }
 
     private func renderClosedState() {
@@ -1513,7 +1450,7 @@ final class BotConfigSheetController: NSViewController {
         ) { [weak self] in
             self?.requestFreshSettings()
         }
-        contentStack.addArrangedSubview(box)
+        contentStack.addFullWidth(box)
     }
 
     private func renderRequestConfigState() {
@@ -1554,7 +1491,7 @@ final class BotConfigSheetController: NSViewController {
         ) { [weak self] in
             self?.requestFreshSettings()
         }
-        contentStack.addArrangedSubview(box)
+        contentStack.addFullWidth(box)
     }
 
     private func requestFreshSettings() {
@@ -1598,7 +1535,7 @@ final class BotConfigSheetController: NSViewController {
         let desc = NSTextField(wrappingLabelWithString: BotConfigFormatting.documentDescription(for: doc))
         desc.font = MacTypography.chatListDate
         desc.textColor = .secondaryLabelColor
-        contentStack.addArrangedSubview(desc)
+        contentStack.addFullWidth(desc)
 
         let card = makeCardContainer()
         let textLabel = NSTextField(wrappingLabelWithString: "")
@@ -1626,7 +1563,7 @@ final class BotConfigSheetController: NSViewController {
             textLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
             textLabel.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -14),
         ])
-        contentStack.addArrangedSubview(card)
+        contentStack.addFullWidth(card)
     }
 
     private var normalizedDocDraft: String {
@@ -1819,12 +1756,7 @@ final class BotConfigSheetController: NSViewController {
 
         // Enabled toggle section
         let enabledCard = makeCardContainer()
-        let enabledStack = NSStackView()
-        enabledStack.orientation = .vertical
-        enabledStack.alignment = .width
-        enabledStack.spacing = 6
-        enabledStack.edgeInsets = NSEdgeInsets(top: 10, left: 14, bottom: 10, right: 14)
-        enabledStack.translatesAutoresizingMaskIntoConstraints = false
+        let enabledStack = FullWidthStackView(spacing: 6, insets: NSEdgeInsets(top: 12, left: 16, bottom: 12, right: 16))
         let enabledRow = NSStackView()
         enabledRow.orientation = .horizontal
         enabledRow.alignment = .centerY
@@ -1832,6 +1764,9 @@ final class BotConfigSheetController: NSViewController {
         enabledLabel.font = MacTypography.chatListTitle
         enabledLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         enabledRow.addArrangedSubview(enabledLabel)
+        let enabledSpacer = NSView()
+        enabledSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        enabledRow.addArrangedSubview(enabledSpacer)
         if isTogglePending && !routineWaitingDelete {
             let spinner = NSProgressIndicator()
             spinner.style = .spinning
@@ -1843,25 +1778,25 @@ final class BotConfigSheetController: NSViewController {
             self?.toggleRoutine(routine, enabled: next, seq: snapshot.seq, messageId: messageId)
         }
         enabledRow.addArrangedSubview(toggle)
-        enabledStack.addArrangedSubview(enabledRow)
+        enabledStack.addFullWidth(enabledRow)
         if let routineError, !routineWaitingDelete {
             let err = NSTextField(wrappingLabelWithString: routineError)
             err.font = MacTypography.chatHeaderStatus
             err.textColor = .systemRed
-            enabledStack.addArrangedSubview(err)
+            enabledStack.addFullWidth(err)
         }
         enabledCard.addSubview(enabledStack)
         pinEdges(enabledStack, to: enabledCard)
-        contentStack.addArrangedSubview(enabledCard)
+        contentStack.addFullWidth(enabledCard)
 
         // Instruction section
-        contentStack.addArrangedSubview(makeSectionHeader(String(localized: "Instruction")))
+        contentStack.addFullWidth(makeSectionHeader(String(localized: "Instruction")))
         let instrCard = makeCardContainer()
         let instrStack = NSStackView()
         instrStack.orientation = .vertical
         instrStack.alignment = .leading
         instrStack.spacing = 8
-        instrStack.edgeInsets = NSEdgeInsets(top: 12, left: 14, bottom: 12, right: 14)
+        instrStack.edgeInsets = NSEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
         instrStack.translatesAutoresizingMaskIntoConstraints = false
         if let detail {
             let promptLabel = NSTextField(wrappingLabelWithString: detail.prompt)
@@ -1910,7 +1845,7 @@ final class BotConfigSheetController: NSViewController {
         }
         instrCard.addSubview(instrStack)
         pinEdges(instrStack, to: instrCard)
-        contentStack.addArrangedSubview(instrCard)
+        contentStack.addFullWidth(instrCard)
 
         // Schedule section
         var scheduleRows: [(String, String)] = []
@@ -1924,66 +1859,57 @@ final class BotConfigSheetController: NSViewController {
             scheduleRows.append((String(localized: "Next run"), BotConfigFormatting.relativeOrDate(date)))
         }
         if !scheduleRows.isEmpty {
-            contentStack.addArrangedSubview(makeSectionHeader(String(localized: "Schedule")))
-            contentStack.addArrangedSubview(makeKeyValueCard(rows: scheduleRows))
+            contentStack.addFullWidth(makeSectionHeader(String(localized: "Schedule")))
+            contentStack.addFullWidth(makeKeyValueCard(rows: scheduleRows))
         }
 
         // Last run section
         if routine.lastRunAt != nil || (routine.runs ?? 0) > 0 || routine.lastError != nil {
-            contentStack.addArrangedSubview(makeSectionHeader(String(localized: "Last run")))
+            contentStack.addFullWidth(makeSectionHeader(String(localized: "Last run")))
             let lastCard = makeCardContainer()
-            let lastList = NSStackView()
-            lastList.orientation = .vertical
-            lastList.alignment = .width
-            lastList.spacing = 0
-            lastList.translatesAutoresizingMaskIntoConstraints = false
+            let lastList = FullWidthStackView()
             var hasRows = false
             if let lastRunAt = routine.lastRunAt, let date = BotConfigFormatting.parseISO(lastRunAt) {
                 let row = NSStackView()
                 row.orientation = .horizontal
                 row.alignment = .centerY
-                row.edgeInsets = NSEdgeInsets(top: 10, left: 14, bottom: 10, right: 14)
+                row.edgeInsets = NSEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
                 let dateLabel = NSTextField(labelWithString: BotConfigFormatting.relativeOrDate(date))
                 dateLabel.font = MacTypography.body
                 dateLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
                 row.addArrangedSubview(dateLabel)
+                let rowSpacer = NSView()
+                rowSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+                row.addArrangedSubview(rowSpacer)
                 if let badge = makeRoutineRunStatusBadge(routine.lastStatus) {
                     row.addArrangedSubview(badge)
                 }
-                lastList.addArrangedSubview(row)
+                lastList.addFullWidth(row)
                 hasRows = true
             }
             if let runs = routine.runs, runs > 0 {
-                if hasRows { lastList.addArrangedSubview(makeRowDivider()) }
-                lastList.addArrangedSubview(makeKeyValueRow(label: String(localized: "Total runs"), value: "\(runs)"))
+                if hasRows { lastList.addFullWidth(makeRowDivider()) }
+                lastList.addFullWidth(makeKeyValueRow(label: String(localized: "Total runs"), value: "\(runs)"))
                 hasRows = true
             }
             if let lastError = routine.lastError {
-                if hasRows { lastList.addArrangedSubview(makeRowDivider()) }
-                let errWrap = NSStackView()
-                errWrap.orientation = .vertical
-                errWrap.alignment = .width
-                errWrap.edgeInsets = NSEdgeInsets(top: 10, left: 14, bottom: 10, right: 14)
+                if hasRows { lastList.addFullWidth(makeRowDivider()) }
+                let errWrap = FullWidthStackView(insets: NSEdgeInsets(top: 12, left: 16, bottom: 12, right: 16))
                 let errLabel = NSTextField(wrappingLabelWithString: lastError)
                 errLabel.font = MacTypography.chatListDate
                 errLabel.textColor = .systemRed
-                errWrap.addArrangedSubview(errLabel)
-                lastList.addArrangedSubview(errWrap)
+                errWrap.addFullWidth(errLabel)
+                lastList.addFullWidth(errWrap)
             }
             lastCard.addSubview(lastList)
             pinEdges(lastList, to: lastCard)
-            contentStack.addArrangedSubview(lastCard)
+            contentStack.addFullWidth(lastCard)
         }
 
         // Run now action
         if routine.canRunNow {
             let runCard = makeCardContainer()
-            let runStack = NSStackView()
-            runStack.orientation = .vertical
-            runStack.alignment = .width
-            runStack.spacing = 6
-            runStack.edgeInsets = NSEdgeInsets(top: 10, left: 14, bottom: 10, right: 14)
-            runStack.translatesAutoresizingMaskIntoConstraints = false
+            let runStack = FullWidthStackView(spacing: 6, insets: NSEdgeInsets(top: 12, left: 16, bottom: 12, right: 16))
 
             let runRow = NSStackView()
             runRow.orientation = .horizontal
@@ -2027,16 +1953,16 @@ final class BotConfigSheetController: NSViewController {
                 fb.textColor = .secondaryLabelColor
                 runRow.addArrangedSubview(fb)
             }
-            runStack.addArrangedSubview(runRow)
+            runStack.addFullWidth(runRow)
             if let runError {
                 let err = NSTextField(wrappingLabelWithString: runError)
                 err.font = MacTypography.chatHeaderStatus
                 err.textColor = .systemRed
-                runStack.addArrangedSubview(err)
+                runStack.addFullWidth(err)
             }
             runCard.addSubview(runStack)
             pinEdges(runStack, to: runCard)
-            contentStack.addArrangedSubview(runCard)
+            contentStack.addFullWidth(runCard)
         }
 
         // Delete routine action
@@ -2046,7 +1972,7 @@ final class BotConfigSheetController: NSViewController {
             delStack.orientation = .vertical
             delStack.alignment = .centerX
             delStack.spacing = 6
-            delStack.edgeInsets = NSEdgeInsets(top: 10, left: 14, bottom: 10, right: 14)
+            delStack.edgeInsets = NSEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
             delStack.translatesAutoresizingMaskIntoConstraints = false
 
             if routineWaitingDelete {
@@ -2071,7 +1997,7 @@ final class BotConfigSheetController: NSViewController {
             }
             delCard.addSubview(delStack)
             pinEdges(delStack, to: delCard)
-            contentStack.addArrangedSubview(delCard)
+            contentStack.addFullWidth(delCard)
         }
     }
 
@@ -2153,18 +2079,7 @@ final class BotConfigSheetController: NSViewController {
     // MARK: - Shared UI Helpers
 
     private func makeCardContainer() -> NSView {
-        let box = NSBox()
-        box.boxType = .custom
-        box.titlePosition = .noTitle
-        box.contentViewMargins = .zero
-        box.cornerRadius = 12
-        box.borderWidth = 1
-        view.effectiveAppearance.performAsCurrentDrawingAppearance {
-            box.fillColor = NSColor.controlBackgroundColor
-            box.borderColor = NSColor.separatorColor.withAlphaComponent(0.5)
-        }
-        box.translatesAutoresizingMaskIntoConstraints = false
-        return box
+        BotConfigCardContainer()
     }
 
     private func makeRowDivider() -> NSView {
@@ -2183,14 +2098,10 @@ final class BotConfigSheetController: NSViewController {
 
     private func makeKeyValueCard(rows: [(String, String)]) -> NSView {
         let card = makeCardContainer()
-        let list = NSStackView()
-        list.orientation = .vertical
-        list.alignment = .width
-        list.spacing = 0
-        list.translatesAutoresizingMaskIntoConstraints = false
+        let list = FullWidthStackView()
         for (idx, item) in rows.enumerated() {
-            if idx > 0 { list.addArrangedSubview(makeRowDivider()) }
-            list.addArrangedSubview(makeKeyValueRow(label: item.0, value: item.1))
+            if idx > 0 { list.addFullWidth(makeRowDivider()) }
+            list.addFullWidth(makeKeyValueRow(label: item.0, value: item.1))
         }
         card.addSubview(list)
         pinEdges(list, to: card)
@@ -2201,16 +2112,19 @@ final class BotConfigSheetController: NSViewController {
         let row = NSStackView()
         row.orientation = .horizontal
         row.alignment = .centerY
-        row.edgeInsets = NSEdgeInsets(top: 10, left: 14, bottom: 10, right: 14)
+        row.edgeInsets = NSEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
         let left = NSTextField(labelWithString: label)
         left.font = MacTypography.body
         left.textColor = .labelColor
         left.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let right = NSTextField(labelWithString: value)
         right.font = MacTypography.body
         right.textColor = .secondaryLabelColor
         right.alignment = .right
         row.addArrangedSubview(left)
+        row.addArrangedSubview(spacer)
         row.addArrangedSubview(right)
         return row
     }
@@ -2528,22 +2442,17 @@ private final class BotConfigRoutineEditorController: NSViewController, NSTextVi
         sep.boxType = .separator
         sep.translatesAutoresizingMaskIntoConstraints = false
 
-        let form = NSStackView()
-        form.orientation = .vertical
-        form.alignment = .width
-        form.spacing = 12
-        form.edgeInsets = NSEdgeInsets(top: 16, left: 20, bottom: 20, right: 20)
-        form.translatesAutoresizingMaskIntoConstraints = false
+        let form = FullWidthStackView(spacing: 12, insets: NSEdgeInsets(top: 16, left: 20, bottom: 20, right: 20))
 
         errorLabel.font = MacTypography.chatListDate
         errorLabel.textColor = .systemRed
         errorLabel.isHidden = true
-        form.addArrangedSubview(errorLabel)
+        form.addFullWidth(errorLabel)
 
         let scheduleHeader = NSTextField(labelWithString: String(localized: "Schedule"))
         scheduleHeader.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
         scheduleHeader.textColor = .secondaryLabelColor
-        form.addArrangedSubview(scheduleHeader)
+        form.addFullWidth(scheduleHeader)
 
         for kind in ScheduleKind.allCases {
             repeatsPopup.addItem(withTitle: kind.title)
@@ -2551,7 +2460,7 @@ private final class BotConfigRoutineEditorController: NSViewController, NSTextVi
         repeatsPopup.selectItem(at: scheduleKind.rawValue)
         repeatsPopup.target = self
         repeatsPopup.action = #selector(repeatsChanged)
-        form.addArrangedSubview(makeFormRow(label: String(localized: "Repeats"), control: repeatsPopup))
+        form.addFullWidth(makeFormRow(label: String(localized: "Repeats"), control: repeatsPopup))
 
         for mins in intervalOptions {
             intervalPopup.addItem(withTitle: BotConfigFormatting.formatInterval(mins))
@@ -2564,7 +2473,7 @@ private final class BotConfigRoutineEditorController: NSViewController, NSTextVi
         intervalRow.orientation = .horizontal
         intervalRow.alignment = .centerY
         configureRow(intervalRow, label: String(localized: "Every"), control: intervalPopup)
-        form.addArrangedSubview(intervalRow)
+        form.addFullWidth(intervalRow)
 
         timePicker.datePickerStyle = .textFieldAndStepper
         timePicker.datePickerElements = .hourMinute
@@ -2574,7 +2483,7 @@ private final class BotConfigRoutineEditorController: NSViewController, NSTextVi
         timeRow.orientation = .horizontal
         timeRow.alignment = .centerY
         configureRow(timeRow, label: String(localized: "Time"), control: timePicker)
-        form.addArrangedSubview(timeRow)
+        form.addFullWidth(timeRow)
 
         tzValueButton.bezelStyle = .rounded
         tzValueButton.target = self
@@ -2582,12 +2491,12 @@ private final class BotConfigRoutineEditorController: NSViewController, NSTextVi
         tzRow.orientation = .horizontal
         tzRow.alignment = .centerY
         configureRow(tzRow, label: String(localized: "Time zone"), control: tzValueButton)
-        form.addArrangedSubview(tzRow)
+        form.addFullWidth(tzRow)
 
         let instrHeader = NSTextField(labelWithString: String(localized: "Instruction"))
         instrHeader.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
         instrHeader.textColor = .secondaryLabelColor
-        form.addArrangedSubview(instrHeader)
+        form.addFullWidth(instrHeader)
 
         promptTextView.isRichText = false
         promptTextView.isEditable = canEditPrompt
@@ -2607,11 +2516,11 @@ private final class BotConfigRoutineEditorController: NSViewController, NSTextVi
         promptScroll.borderType = .bezelBorder
         promptScroll.translatesAutoresizingMaskIntoConstraints = false
         promptScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 120).isActive = true
-        form.addArrangedSubview(promptScroll)
+        form.addFullWidth(promptScroll)
 
         promptFooter.font = MacTypography.chatHeaderStatus
         promptFooter.textColor = .secondaryLabelColor
-        form.addArrangedSubview(promptFooter)
+        form.addFullWidth(promptFooter)
 
         root.addSubview(topBar)
         root.addSubview(sep)
@@ -3032,14 +2941,10 @@ private final class BotConfigDocumentEditorView: NSView, NSTextViewDelegate {
     private let textView = NSTextView()
     private let footerBar = NSView()
     private let counterLabel = NSTextField(labelWithString: "")
-    private let stack = NSStackView()
+    private let stack = FullWidthStackView()
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        stack.orientation = .vertical
-        stack.alignment = .width
-        stack.spacing = 0
-        stack.translatesAutoresizingMaskIntoConstraints = false
 
         errorBanner.boxType = .custom
         errorBanner.titlePosition = .noTitle
@@ -3104,9 +3009,9 @@ private final class BotConfigDocumentEditorView: NSView, NSTextViewDelegate {
             counterLabel.bottomAnchor.constraint(equalTo: footerBar.bottomAnchor, constant: -6),
         ])
 
-        stack.addArrangedSubview(errorBanner)
-        stack.addArrangedSubview(scrollView)
-        stack.addArrangedSubview(footerBar)
+        stack.addFullWidth(errorBanner)
+        stack.addFullWidth(scrollView)
+        stack.addFullWidth(footerBar)
         addSubview(stack)
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: topAnchor),
@@ -3167,139 +3072,201 @@ private final class BotConfigSheetRootView: NSView {
     }
 }
 
+/// Vertical stack that pins every arranged subview cleanly across its content width.
 @MainActor
-private final class BotConfigGradientCard: NSView {
-    private let gradient = CAGradientLayer()
-    private let colors: [NSColor]
+private final class FullWidthStackView: NSStackView {
+    init(spacing: CGFloat = 0, insets: NSEdgeInsets = NSEdgeInsets()) {
+        super.init(frame: .zero)
+        orientation = .vertical
+        alignment = .leading
+        self.spacing = spacing
+        self.edgeInsets = insets
+        translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func addFullWidth(_ child: NSView) {
+        child.translatesAutoresizingMaskIntoConstraints = false
+        addArrangedSubview(child)
+        NSLayoutConstraint.activate([
+            child.leadingAnchor.constraint(equalTo: leadingAnchor, constant: edgeInsets.left),
+            child.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -edgeInsets.right),
+        ])
+    }
+}
+
+/// Native card container with hairline border and live Light/Dark appearance updates.
+@MainActor
+private final class BotConfigCardContainer: NSView {
+    override var wantsUpdateLayer: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerRadius = 12
+        layer?.cornerCurve = .continuous
+        layer?.borderWidth = 1
+        layer?.masksToBounds = true
+        translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func updateLayer() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+            layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.5).cgColor
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+}
+
+/// Clean native row for a bot document (Personality, Memory, Rules) inside the Identity card.
+@MainActor
+private final class BotConfigDocumentRow: NSView {
     var onTap: (() -> Void)?
+    private var isHovered = false
+    private var trackingArea: NSTrackingArea?
+
+    override var wantsUpdateLayer: Bool { true }
 
     init(
         title: String,
-        subtitle: String,
+        subtitle: String?,
         preview: String?,
         symbol: String,
         readOnly: Bool,
-        pending: Bool,
-        colors: [NSColor],
-        minHeight: CGFloat
+        pending: Bool
     ) {
-        self.colors = colors
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 16
-        layer?.masksToBounds = true
-        layer?.borderWidth = 1
-        layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
-
-        gradient.startPoint = CGPoint(x: 0, y: 1)
-        gradient.endPoint = CGPoint(x: 1, y: 0)
-        gradient.colors = colors.map(\.cgColor)
-        layer?.insertSublayer(gradient, at: 0)
-
         translatesAutoresizingMaskIntoConstraints = false
-        heightAnchor.constraint(greaterThanOrEqualToConstant: minHeight).isActive = true
 
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 4
-        stack.edgeInsets = NSEdgeInsets(top: 12, left: 14, bottom: 12, right: 14)
-        stack.translatesAutoresizingMaskIntoConstraints = false
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 12
+        row.translatesAutoresizingMaskIntoConstraints = false
 
-        let topRow = NSStackView()
-        topRow.orientation = .horizontal
-        topRow.alignment = .centerY
-        topRow.spacing = 6
+        let iconView = NSImageView()
+        iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        iconView.symbolConfiguration = .init(pointSize: 16, weight: .regular)
+        iconView.contentTintColor = .controlAccentColor
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            iconView.widthAnchor.constraint(equalToConstant: 22),
+            iconView.heightAnchor.constraint(equalToConstant: 22),
+        ])
+        row.addArrangedSubview(iconView)
+
+        let textStack = NSStackView()
+        textStack.orientation = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 2
+        textStack.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let titleRow = NSStackView()
+        titleRow.orientation = .horizontal
+        titleRow.alignment = .centerY
+        titleRow.spacing = 6
         let titleField = NSTextField(labelWithString: title)
-        let heavy = NSFont.systemFont(ofSize: 16, weight: .heavy)
-        titleField.font = heavy.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: 16) } ?? heavy
-        titleField.textColor = .white
-        topRow.addArrangedSubview(titleField)
+        titleField.font = MacTypography.chatListTitle
+        titleField.textColor = .labelColor
+        titleRow.addArrangedSubview(titleField)
         if readOnly,
             let lockImg = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: String(localized: "Read only"))
         {
             let lock = NSImageView(image: lockImg)
-            lock.symbolConfiguration = .init(pointSize: 11, weight: .regular)
-            lock.contentTintColor = NSColor.white.withAlphaComponent(0.85)
-            topRow.addArrangedSubview(lock)
+            lock.symbolConfiguration = .init(pointSize: 10, weight: .regular)
+            lock.contentTintColor = .tertiaryLabelColor
+            titleRow.addArrangedSubview(lock)
         }
+        textStack.addArrangedSubview(titleRow)
+
+        let detailText = preview ?? subtitle
+        if let detailText, !detailText.isEmpty {
+            let previewLabel = NSTextField(wrappingLabelWithString: detailText)
+            previewLabel.font = MacTypography.chatListDate
+            previewLabel.textColor = .secondaryLabelColor
+            previewLabel.maximumNumberOfLines = 2
+            previewLabel.lineBreakMode = .byTruncatingTail
+            previewLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            textStack.addArrangedSubview(previewLabel)
+        }
+        row.addArrangedSubview(textStack)
+
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        topRow.addArrangedSubview(spacer)
+        row.addArrangedSubview(spacer)
+
         if pending {
             let spinner = NSProgressIndicator()
             spinner.style = .spinning
             spinner.controlSize = .small
             spinner.startAnimation(nil)
-            topRow.addArrangedSubview(spinner)
-        }
-        stack.addArrangedSubview(topRow)
-        topRow.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -28).isActive = true
-
-        let subField = NSTextField(labelWithString: subtitle.uppercased())
-        subField.font = NSFont.monospacedSystemFont(ofSize: 10, weight: .semibold)
-        subField.textColor = NSColor.white.withAlphaComponent(0.85)
-        subField.lineBreakMode = .byTruncatingTail
-        stack.addArrangedSubview(subField)
-
-        let vSpacer = NSView()
-        vSpacer.setContentHuggingPriority(.defaultLow, for: .vertical)
-        stack.addArrangedSubview(vSpacer)
-
-        let bottomRow = NSStackView()
-        bottomRow.orientation = .horizontal
-        bottomRow.alignment = .bottom
-        bottomRow.spacing = 8
-        if let preview {
-            let previewLabel = NSTextField(wrappingLabelWithString: preview)
-            previewLabel.font = MacTypography.chatHeaderStatus
-            previewLabel.textColor = NSColor.white.withAlphaComponent(0.9)
-            previewLabel.maximumNumberOfLines = 2
-            previewLabel.lineBreakMode = .byTruncatingTail
-            previewLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            bottomRow.addArrangedSubview(previewLabel)
+            row.addArrangedSubview(spinner)
         } else {
-            let gap = NSView()
-            gap.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            bottomRow.addArrangedSubview(gap)
+            let chevron = NSImageView()
+            chevron.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)
+            chevron.symbolConfiguration = .init(pointSize: 11, weight: .semibold)
+            chevron.contentTintColor = .tertiaryLabelColor
+            row.addArrangedSubview(chevron)
         }
-        if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) {
-            let iv = NSImageView(image: img)
-            iv.symbolConfiguration = .init(pointSize: 18, weight: .regular)
-            iv.contentTintColor = NSColor.white.withAlphaComponent(0.9)
-            bottomRow.addArrangedSubview(iv)
-        }
-        stack.addArrangedSubview(bottomRow)
-        bottomRow.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -28).isActive = true
 
-        addSubview(stack)
+        addSubview(row)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            row.topAnchor.constraint(equalTo: topAnchor),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
 
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
-        setAccessibilityLabel("\(title), \(subtitle)")
+        setAccessibilityLabel([title, subtitle].compactMap { $0 }.joined(separator: ", "))
     }
 
     required init?(coder: NSCoder) { nil }
 
-    override func layout() {
-        super.layout()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        gradient.frame = bounds
-        CATransaction.commit()
+    override func updateLayer() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor =
+                isHovered ? NSColor.labelColor.withAlphaComponent(0.05).cgColor : NSColor.clear.cgColor
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        needsDisplay = true
     }
 
     override func mouseUp(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)
-        if bounds.contains(pt) {
-            onTap?()
-        }
+        if bounds.contains(pt) { onTap?() }
     }
 
     override func resetCursorRects() {

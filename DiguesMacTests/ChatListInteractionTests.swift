@@ -20,12 +20,18 @@ struct ChatListInteractionTests {
         try await body(session, account, defaults)
     }
 
-    private func withList(_ body: @MainActor (ChatListViewController, SidebarTableView, NSWindow) throws -> Void) async throws {
+    private func withList(_ body: @MainActor (ChatListViewController, SidebarTableView, NSWindow) async throws -> Void)
+        async throws
+    {
         try await withAccount { session, account, defaults in
+            let foldersDir = FileManager.default.temporaryDirectory.appending(path: "DiguesListFolders-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: foldersDir) }
+            let folders = ChatFolderStore(
+                accountId: account, defaults: defaults, localDirectory: foldersDir, cloudDirectoryProvider: { nil })
             _ = try await session.client.addDeviceMessage(accountId: account, label: "local", text: "One unread")
             let archived = try await session.client.request("create_group_chat", [account, "Earlier", true], as: Int.self)
             _ = try await session.client.request("set_chat_visibility", [account, archived, "Archived"], as: CoreNull.self)
-            let list = ChatListViewController(session: session, accountId: account, defaults: defaults)
+            let list = ChatListViewController(session: session, accountId: account, folders: folders, defaults: defaults)
             let window = NSWindow(
                 contentRect: CGRect(x: 0, y: 0, width: 320, height: 600), styleMask: [], backing: .buffered, defer: true)
             window.contentViewController = list
@@ -33,7 +39,7 @@ struct ChatListInteractionTests {
             list.view.layoutSubtreeIfNeeded()
             let scroll = try #require(list.view.subviews.compactMap { $0 as? NSScrollView }.first)
             let table = try #require(scroll.documentView as? SidebarTableView)
-            try body(list, table, window)
+            try await body(list, table, window)
         }
     }
 
@@ -50,7 +56,11 @@ struct ChatListInteractionTests {
             let second = try await client.request("create_group_chat", [account, "Second", true], as: Int.self)
             _ = try await client.miscSendTextMessage(accountId: account, chatId: first, text: "First")
             _ = try await client.miscSendTextMessage(accountId: account, chatId: second, text: "Second")
-            let list = ChatListViewController(session: session, accountId: account, defaults: defaults)
+            let foldersDir = FileManager.default.temporaryDirectory.appending(path: "DiguesDropFolders-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: foldersDir) }
+            let folders = ChatFolderStore(
+                accountId: account, defaults: defaults, localDirectory: foldersDir, cloudDirectoryProvider: { nil })
+            let list = ChatListViewController(session: session, accountId: account, folders: folders, defaults: defaults)
             let window = NSWindow(
                 contentRect: CGRect(x: 0, y: 0, width: 320, height: 600), styleMask: [], backing: .buffered, defer: true)
             window.contentViewController = list
@@ -221,5 +231,94 @@ struct ChatListInteractionTests {
         #expect(screens.appearance.settings.chatStyles.keys.sorted() == ["11:10"])
         #expect(defaults.object(forKey: ArchiveMode.key(1)) == nil)
         #expect(defaults.string(forKey: ArchiveMode.key(11)) == ArchiveMode.hidden.rawValue)
+    }
+
+    @Test func folderTabFiltersRowsAndIncludesArchivedChats() async throws {
+        try await withList { list, table, _ in
+            let groups = ChatFolder(title: "Groups", color: .green, includeCategories: [.groups])
+            list.folders.create(groups)
+            list.selectFolderTab(.folder(groups.id))
+            #expect(table.numberOfRows == 1)
+            let cell = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? ChatListCellView)
+            #expect(cell.accessibilityLabel()?.contains("Earlier") == true)
+        }
+    }
+
+    @Test func rowMenuOffersAddToFolderOnAllAndRemoveInFolder() async throws {
+        try await withList { list, _, _ in
+            let folder = ChatFolder(title: "Focus", includeCategories: [.groups])
+            list.folders.create(folder)
+
+            let allMenu = NSMenu()
+            list.populateRowMenu(allMenu, at: 1)
+            let addSubmenu = try #require(allMenu.item(withTitle: String(localized: "Add to Folder"))?.submenu)
+            let focusItem = try #require(addSubmenu.item(withTitle: "Focus"))
+            #expect(focusItem.state == .off)
+            try choose("Focus", from: addSubmenu)
+
+            let updatedMenu = NSMenu()
+            list.populateRowMenu(updatedMenu, at: 1)
+            let updatedSubmenu = try #require(updatedMenu.item(withTitle: String(localized: "Add to Folder"))?.submenu)
+            #expect(updatedSubmenu.item(withTitle: "Focus")?.state == .on)
+
+            list.selectFolderTab(.folder(folder.id))
+            let folderMenu = NSMenu()
+            list.populateRowMenu(folderMenu, at: 0)
+            #expect(folderMenu.item(withTitle: String(localized: "Remove from Folder")) != nil)
+            #expect(folderMenu.item(withTitle: String(localized: "Add to Folder")) == nil)
+        }
+    }
+
+    @Test func folderBarHiddenWithoutFoldersInCompactAndInSearch() async throws {
+        try await withList { list, _, _ in
+            #expect(list.folderBar.isHidden)
+            list.folders.addRecommended(.personal)
+            await Task.yield()
+            list.view.layoutSubtreeIfNeeded()
+            #expect(!list.folderBar.isHidden)
+
+            list.isCompact = true
+            #expect(list.folderBar.isHidden)
+            list.isCompact = false
+            #expect(!list.folderBar.isHidden)
+
+            list.focusSearch()
+            #expect(list.folderBar.isHidden)
+            list.exitSearch()
+            #expect(!list.folderBar.isHidden)
+        }
+    }
+
+    @Test func emptyFolderShowsFolderMessageAndDeletingFallsBackToAllChats() async throws {
+        try await withList { list, table, _ in
+            let empty = ChatFolder(title: "Channels", includeCategories: [.channels])
+            list.folders.create(empty)
+            list.selectFolderTab(.folder(empty.id))
+            #expect(table.numberOfRows == 0)
+            let labels = list.view.subviews.flatMap { ($0 as? NSStackView)?.arrangedSubviews ?? [] }
+                .compactMap { $0 as? NSTextField }
+                .filter { !$0.isHidden }
+                .map(\.stringValue)
+            #expect(labels.contains(String(localized: "No chats in this folder")))
+
+            list.folders.delete(empty.id)
+            await Task.yield()
+            #expect(list.folderTab == .allChats)
+        }
+    }
+
+    @Test func openArchivedChatsWorksEvenWhenArchiveRowIsHiddenOrInAFolderTab() async throws {
+        try await withList { list, table, _ in
+            let folder = ChatFolder(title: "Channels", includeCategories: [.channels])
+            list.folders.create(folder)
+            list.selectFolderTab(.folder(folder.id))
+            #expect(table.numberOfRows == 0)
+
+            list.openArchivedChats()
+            #expect(list.isShowingArchived)
+            #expect(table.numberOfRows == 1)
+            let cell = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? ChatListCellView)
+            #expect(cell.accessibilityLabel()?.contains("Earlier") == true)
+        }
     }
 }

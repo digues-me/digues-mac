@@ -60,6 +60,7 @@ final class ChatFolderStore {
     private var editPending = false
     private var metadataQuery: NSMetadataQuery?
     private var queryObservers: [NSObjectProtocol] = []
+    private var cloudDiscoveryTask: Task<Void, Never>?
 
     init(
         accountId: Int,
@@ -104,7 +105,10 @@ final class ChatFolderStore {
     }
 
     nonisolated static func defaultCloudDirectory() -> URL? {
-        FileManager.default.url(forUbiquityContainerIdentifier: nil)?
+        let container =
+            FileManager.default.url(forUbiquityContainerIdentifier: "iCloud.dev.ondori.Digues")
+            ?? FileManager.default.url(forUbiquityContainerIdentifier: nil)
+        return container?
             .appendingPathComponent("Documents", isDirectory: true)
             .appendingPathComponent("ChatFolders", isDirectory: true)
     }
@@ -316,8 +320,26 @@ final class ChatFolderStore {
     }
 
     func syncNow() {
-        guard syncWithICloud else { return }
-        startCloudSync()
+        if syncWithICloud {
+            startCloudSync()
+            return
+        }
+        // If the user never explicitly opted out and has no local folders yet, adopt existing iCloud folders from another device.
+        guard defaults.object(forKey: Self.iCloudSyncKey(accountId)) == nil,
+            folders.isEmpty,
+            let fileName = cloudFileName,
+            cloudDiscoveryTask == nil
+        else { return }
+        cloudDiscoveryTask = Task { [weak self] in
+            guard let self else { return }
+            let found = await Self.cloudCopyExists(fileName: fileName, provider: cloudDirectoryProvider)
+            self.cloudDiscoveryTask = nil
+            guard !Task.isCancelled, found, !syncWithICloud,
+                defaults.object(forKey: Self.iCloudSyncKey(accountId)) == nil,
+                folders.isEmpty
+            else { return }
+            syncWithICloud = true
+        }
     }
 
     private func startCloudSync() {
@@ -383,6 +405,8 @@ final class ChatFolderStore {
     }
 
     private func stopCloudQuery() {
+        cloudDiscoveryTask?.cancel()
+        cloudDiscoveryTask = nil
         cloudWork.cancel()
         editPending = false
         queryObservers.forEach(NotificationCenter.default.removeObserver)
@@ -448,6 +472,23 @@ final class ChatFolderStore {
         }
     }
 
+    @concurrent private static func cloudCopyExists(
+        fileName: String, provider: @Sendable () -> URL?
+    ) async -> Bool {
+        guard let directory = provider() else { return false }
+        let fileManager = FileManager.default
+        let target = directory.appendingPathComponent(fileName)
+        let placeholder = directory.appendingPathComponent(".\(fileName).icloud")
+        if fileManager.fileExists(atPath: target.path) || fileManager.fileExists(atPath: placeholder.path) {
+            return true
+        }
+        // On macOS File Provider iCloud Drive, evicted items may not expose a dot-icloud placeholder until requested.
+        if (try? fileManager.startDownloadingUbiquitousItem(at: target)) != nil {
+            return true
+        }
+        return false
+    }
+
     @concurrent private static func reconcileWithCloud(
         local: ChatFolderSnapshot, fileName: String, provider: @Sendable () -> URL?
     ) async -> CloudOutcome {
@@ -482,6 +523,12 @@ final class ChatFolderStore {
                 return .failed(error.localizedDescription)
             }
             return .downloading
+        } else if local.folders.isEmpty && local.updatedAt == .distantPast {
+            // Fresh device with no local folders: kick off download if evicted and wait for metadata query instead of pushing empty.
+            if (try? fileManager.startDownloadingUbiquitousItem(at: target)) != nil {
+                return .downloading
+            }
+            return .pushed(.distantPast)
         }
         switch merge(local: local, remote: remote) {
         case .pull: if let remote { return .pulled(remote.strippingLocalChatIds()) }

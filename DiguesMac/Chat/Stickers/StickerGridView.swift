@@ -526,16 +526,28 @@ private final class StickerPreviewOverlay: NSView {
             return
         }
         guard isHidden else { return }
-        alphaValue = 0
-        isHidden = false
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.15
-            animator().alphaValue = 1
+        if PowerSaving.reducesMotion {
+            alphaValue = 1
+            isHidden = false
+        } else {
+            alphaValue = 0
+            isHidden = false
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.15
+                animator().alphaValue = 1
+            }
         }
         NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
     }
 
     func dismiss() {
+        if PowerSaving.reducesMotion {
+            alphaValue = 0
+            isHidden = true
+            player.clear()
+            picture.contents = nil
+            return
+        }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.12
             animator().alphaValue = 0

@@ -218,24 +218,38 @@ final class ChatMessageMenuView: NSView {
         if animated { animate(opening: false) } else { removeFromSuperview() }
     }
 
+    private func centeredScaleTransform(for bounds: CGRect, scale: CGFloat) -> CATransform3D {
+        let cx = bounds.midX
+        let cy = bounds.midY
+        var transform = CATransform3DMakeTranslation(cx, cy, 0)
+        transform = CATransform3DScale(transform, scale, scale, 1)
+        return CATransform3DTranslate(transform, -cx, -cy, 0)
+    }
+
     private func animate(opening: Bool) {
-        let duration = opening ? 0.42 : 0.2
         let reduceMotion = PowerSaving.reducesMotion
+        let duration = reduceMotion ? 0 : (opening ? 0.42 : 0.2)
         for surface in [actions, pill] where !surface.isHidden && surface.superview != nil {
             if !reduceMotion {
-                let scale: CABasicAnimation
+                let shrunk = centeredScaleTransform(for: surface.bounds, scale: 0.94)
+                let animation: CABasicAnimation
                 if opening {
-                    scale = CASpringAnimation(perceptualDuration: duration, bounce: 0.12)
-                    scale.keyPath = "transform.scale"
+                    let spring = CASpringAnimation(perceptualDuration: duration, bounce: 0.12)
+                    spring.keyPath = "transform"
+                    spring.fromValue = shrunk
+                    spring.toValue = CATransform3DIdentity
+                    spring.duration = spring.settlingDuration
+                    animation = spring
                 } else {
-                    scale = CABasicAnimation(keyPath: "transform.scale")
+                    let close = CABasicAnimation(keyPath: "transform")
+                    close.fromValue = surface.layer?.presentation()?.transform ?? CATransform3DIdentity
+                    close.toValue = shrunk
+                    close.duration = duration
+                    animation = close
                 }
-                scale.fromValue = opening ? 0.94 : surface.layer?.presentation()?.value(forKeyPath: "transform.scale") ?? 1
-                scale.toValue = opening ? 1 : 0.94
-                scale.duration = duration
-                scale.fillMode = .forwards
-                scale.isRemovedOnCompletion = opening
-                surface.layer?.add(scale, forKey: "menuScale")
+                animation.fillMode = .forwards
+                animation.isRemovedOnCompletion = opening
+                surface.layer?.add(animation, forKey: "menuScale")
             }
             if opening { surface.alphaValue = 0 }
         }

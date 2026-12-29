@@ -116,7 +116,16 @@ final class ChatVoicePanel: NSView {
         dot.isHidden = preview
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             dot.alphaValue = 0.65 + 0.35 * cos(recorder.elapsed * 5)
-            dot.layer?.setAffineTransform(CGAffineTransform(scaleX: 1 + 0.35 * recorder.level, y: 1 + 0.35 * recorder.level))
+            let scale = 1 + 0.35 * recorder.level
+            let cx = dot.bounds.midX
+            let cy = dot.bounds.midY
+            var transform = CATransform3DMakeTranslation(cx, cy, 0)
+            transform = CATransform3DScale(transform, scale, scale, 1)
+            transform = CATransform3DTranslate(transform, -cx, -cy, 0)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            dot.layer?.transform = transform
+            CATransaction.commit()
         }
         lockButton.isHidden = preview || phase == .locked || phase == .finishing
         lockButton.contentTintColor = accent

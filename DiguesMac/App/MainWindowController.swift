@@ -372,6 +372,16 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, Digu
         activeWorkspace?.split.list.selectChatAtIndex(item.tag)
     }
 
+    @objc func jumpToFolder(_ sender: Any?) {
+        guard let item = sender as? NSMenuItem else { return }
+        activeWorkspace?.split.list.selectFolderTab(at: item.tag)
+    }
+
+    @objc func openArchivedChats(_ sender: Any?) {
+        activeWorkspace?.split.sidebar.show(.chats)
+        activeWorkspace?.split.list.openArchivedChats()
+    }
+
     @objc func openSavedMessages(_ sender: Any?) {
         guard let ctx = readyContext else { return }
         Task { [weak self] in
@@ -460,6 +470,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, Digu
             #selector(scanQRCode(_:)),
             #selector(addContactFromQRImage(_:)),
             #selector(openSavedMessages(_:)),
+            #selector(openArchivedChats(_:)),
             #selector(switchProfile(_:)),
             #selector(showShortcuts(_:)),
             #selector(searchAllChats(_:)):
@@ -483,6 +494,24 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, Digu
             }
             menuItem.title = String(localized: "Chat \(menuItem.tag + 1)")
             return false
+        case #selector(jumpToFolder(_:)):
+            guard let list = activeWorkspace?.split.list, list.folders.hasFolders else {
+                menuItem.isHidden = true
+                return false
+            }
+            let tabs = list.folders.orderedTabs
+            guard tabs.indices.contains(menuItem.tag) else {
+                menuItem.isHidden = true
+                return false
+            }
+            menuItem.isHidden = false
+            switch tabs[menuItem.tag] {
+            case .allChats:
+                menuItem.title = String(localized: "All Chats")
+            case .folder(let id):
+                menuItem.title = list.folders.folder(id: id)?.title ?? ""
+            }
+            return ready && !list.isShowingArchived
         case #selector(toggleChatInfo(_:)):
             guard let chatId = currentTargetChatId else {
                 menuItem.title = String(localized: "Chat Info")

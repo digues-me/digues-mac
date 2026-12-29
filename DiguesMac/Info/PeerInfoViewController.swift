@@ -57,11 +57,11 @@ final class PeerInfoViewController: NSViewController {
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
 
     // Info card
-    private let infoCard = NSView()
+    private let infoCard = PeerInfoCardView()
     private let infoStack = NSStackView()
 
     // Settings card (Live Status for 1:1 human chats)
-    private let settingsCard = NSView()
+    private let settingsCard = PeerInfoCardView()
     private let settingsStack = NSStackView()
     private let liveStatusTitle = NSTextField(labelWithString: String(localized: "Live Status"))
     private let liveStatusDetail = NSTextField(wrappingLabelWithString: "")
@@ -145,16 +145,6 @@ final class PeerInfoViewController: NSViewController {
         super.viewDidLayout()
         let width = min(480, max(0, scrollView.contentSize.width - 32))
         if width > 0, contentWidth.constant != width { contentWidth.constant = width }
-        updateCardAppearance()
-    }
-
-    private func updateCardAppearance() {
-        view.effectiveAppearance.performAsCurrentDrawingAppearance {
-            for card in [infoCard, settingsCard] {
-                card.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
-                card.layer?.borderColor = NSColor.separatorColor.cgColor
-            }
-        }
     }
 
     private func buildHeader() {
@@ -285,11 +275,6 @@ final class PeerInfoViewController: NSViewController {
         errorLabel.alignment = .center
         errorLabel.isHidden = true
 
-        infoCard.wantsLayer = true
-        infoCard.layer?.cornerRadius = 10
-        infoCard.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
-        infoCard.layer?.borderWidth = 1
-        infoCard.layer?.borderColor = NSColor.separatorColor.cgColor
         infoCard.isHidden = true
 
         infoStack.orientation = .vertical
@@ -304,11 +289,6 @@ final class PeerInfoViewController: NSViewController {
             infoStack.bottomAnchor.constraint(equalTo: infoCard.bottomAnchor),
         ])
 
-        settingsCard.wantsLayer = true
-        settingsCard.layer?.cornerRadius = 10
-        settingsCard.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
-        settingsCard.layer?.borderWidth = 1
-        settingsCard.layer?.borderColor = NSColor.separatorColor.cgColor
         settingsCard.isHidden = true
 
         settingsStack.orientation = .vertical
@@ -1433,9 +1413,14 @@ private final class InspectorActionCard: NSControl {
     }
 
     private func updateAppearance() {
-        let base = NSColor.controlBackgroundColor
-        layer?.backgroundColor = (isPressed ? base.blended(withFraction: 0.14, of: .labelColor) ?? base : base).cgColor
-        layer?.borderColor = NSColor.separatorColor.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            let base = NSColor.controlBackgroundColor
+            layer?.backgroundColor = (isPressed ? base.blended(withFraction: 0.14, of: .labelColor) ?? base : base).cgColor
+            layer?.borderColor = NSColor.separatorColor.cgColor
+            CATransaction.commit()
+        }
         alphaValue = isPressed ? 0.8 : 1.0
     }
 
@@ -1454,6 +1439,36 @@ private final class InspectorActionCard: NSControl {
     override func accessibilityPerformPress() -> Bool {
         guard let action else { return false }
         return sendAction(action, to: target)
+    }
+}
+
+@MainActor
+private final class PeerInfoCardView: NSView {
+    override var wantsUpdateLayer: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerRadius = 10
+        layer?.borderWidth = 1
+        updateLayer()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func updateLayer() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+            layer?.borderColor = NSColor.separatorColor.cgColor
+            CATransaction.commit()
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
     }
 }
 
@@ -1570,25 +1585,34 @@ private final class PeerMediaTileView: NSView {
         wantsLayer = true
         layer?.cornerRadius = 6
         layer?.masksToBounds = true
-        layer?.backgroundColor = NSColor.quaternaryLabelColor.withAlphaComponent(0.25).cgColor
+        updateTileBackground()
         imageLayer.contentsGravity = .resizeAspectFill
+        imageLayer.actions = ["contents": NSNull()]
         layer?.addSublayer(imageLayer)
 
         if let file = message.file, let cached = BubbleImageCache.cached(file) {
             imageLayer.contents = cached.image
         }
         if message.viewType == "Video", let ms = message.duration, ms > 0 {
+            let pill = NSView()
+            pill.wantsLayer = true
+            pill.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.55).cgColor
+            pill.layer?.cornerRadius = 4
+            pill.translatesAutoresizingMaskIntoConstraints = false
+
             durationLabel.stringValue = BubbleFormat.duration(seconds: ms / 1000)
             durationLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
             durationLabel.textColor = .white
-            durationLabel.wantsLayer = true
-            durationLabel.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.55).cgColor
-            durationLabel.layer?.cornerRadius = 4
             durationLabel.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(durationLabel)
+            pill.addSubview(durationLabel)
+            addSubview(pill)
             NSLayoutConstraint.activate([
-                durationLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
-                durationLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+                durationLabel.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 4),
+                durationLabel.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -4),
+                durationLabel.topAnchor.constraint(equalTo: pill.topAnchor, constant: 1),
+                durationLabel.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -1),
+                pill.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+                pill.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
             ])
         }
         translatesAutoresizingMaskIntoConstraints = false
@@ -1596,6 +1620,20 @@ private final class PeerMediaTileView: NSView {
     }
 
     required init?(coder: NSCoder) { nil }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateTileBackground()
+    }
+
+    private func updateTileBackground() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer?.backgroundColor = NSColor.quaternaryLabelColor.withAlphaComponent(0.25).cgColor
+            CATransaction.commit()
+        }
+    }
 
     func loadThumbnail() -> Task<Void, Never>? {
         guard let file = message.file, imageLayer.contents == nil else { return nil }

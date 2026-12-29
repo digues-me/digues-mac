@@ -207,16 +207,22 @@ final class ChatAttachmentSheet: NSWindow, NSTableViewDataSource, NSTableViewDel
             name.stringValue = item.filename
             let type = UTType(filenameExtension: item.url.pathExtension) ?? .data
             let path = item.url.path
-            thumbnail.layer?.backgroundColor = NSColor.quaternaryLabelColor.cgColor
-            icon.image = NSWorkspace.shared.icon(for: type)
             let media = item.viewtype != "File" && (type.conforms(to: .image) || type.conforms(to: .movie))
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            thumbnail.layer?.backgroundColor = NSColor.quaternaryLabelColor.cgColor
             thumbnail.layer?.contents = media ? ChatThumbnails.cached(path) : nil
+            CATransaction.commit()
+            icon.image = NSWorkspace.shared.icon(for: type)
             icon.isHidden = thumbnail.layer?.contents != nil
             guard media, !icon.isHidden else { return }
             loading = Task { [weak self] in
                 let pixels = await ChatThumbnails.load(path, video: type.conforms(to: .movie))
                 guard !Task.isCancelled, let self else { return }
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
                 thumbnail.layer?.contents = pixels
+                CATransaction.commit()
                 icon.isHidden = pixels != nil
             }
         }

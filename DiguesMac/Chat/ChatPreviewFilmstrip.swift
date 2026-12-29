@@ -122,7 +122,10 @@ final class ChatPreviewFilmstrip: NSScrollView, NSCollectionViewDataSource, NSCo
 
         override var isSelected: Bool {
             didSet {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
                 view.layer?.borderWidth = isSelected ? 2 : 0
+                CATransaction.commit()
                 view.setAccessibilityValue(isSelected)
             }
         }
@@ -134,7 +137,10 @@ final class ChatPreviewFilmstrip: NSScrollView, NSCollectionViewDataSource, NSCo
                 item.previewItemTitle ?? (item.isVideo ? String(localized: "Video") : String(localized: "Photo")))
             let path = item.url.path
             let cached = ChatThumbnails.cached(path)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             picture.layer?.contents = cached
+            CATransaction.commit()
             return cached == nil
         }
 
@@ -142,7 +148,10 @@ final class ChatPreviewFilmstrip: NSScrollView, NSCollectionViewDataSource, NSCo
             guard let item = representedObject as? ChatPreviewItem else { return }
             let pixels = await ChatThumbnails.load(item.url.path, video: item.isVideo)
             guard !Task.isCancelled, representedObject as? ChatPreviewItem === item else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             picture.layer?.contents = pixels
+            CATransaction.commit()
         }
     }
 }

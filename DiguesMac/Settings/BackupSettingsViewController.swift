@@ -75,6 +75,7 @@ final class BackupSettingsViewController: NSViewController {
         stack.addArrangedSubview(iCloud)
         iCloudStatus.font = .preferredFont(forTextStyle: .subheadline)
         iCloudStatus.textColor = .secondaryLabelColor
+        iCloudStatus.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         iCloudProgress.style = .spinning
         iCloudProgress.controlSize = .small
         iCloudProgress.isDisplayedWhenStopped = false
@@ -82,14 +83,19 @@ final class BackupSettingsViewController: NSViewController {
         iCloudStatusRow.alignment = .centerY
         iCloudStatusRow.spacing = 8
         stack.addArrangedSubview(iCloudStatusRow)
+        iCloudStatusRow.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor).isActive = true
         stack.addArrangedSubview(backUpNow)
         iCloudError.font = .preferredFont(forTextStyle: .subheadline)
         iCloudError.textColor = .systemRed
+        iCloudError.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         iCloudError.isHidden = true
         stack.addArrangedSubview(iCloudError)
+        iCloudError.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         iCloudNote.font = .preferredFont(forTextStyle: .subheadline)
         iCloudNote.textColor = .secondaryLabelColor
+        iCloudNote.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         stack.addArrangedSubview(iCloudNote)
+        iCloudNote.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         stack.setCustomSpacing(24, after: iCloudNote)
 
         // Section 2: Backup File
@@ -97,11 +103,15 @@ final class BackupSettingsViewController: NSViewController {
         stack.addArrangedSubview(export)
         lastBackup.font = .preferredFont(forTextStyle: .subheadline)
         lastBackup.textColor = .secondaryLabelColor
+        lastBackup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         stack.addArrangedSubview(lastBackup)
+        lastBackup.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         fileStatus.font = .preferredFont(forTextStyle: .subheadline)
         fileStatus.textColor = .systemRed
+        fileStatus.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         fileStatus.isHidden = true
         stack.addArrangedSubview(fileStatus)
+        fileStatus.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         stack.note(
             String(
                 localized:
@@ -129,7 +139,11 @@ final class BackupSettingsViewController: NSViewController {
         // Section 4: Restore
         stack.heading(String(localized: "Restore"))
         stack.addArrangedSubview(restore)
+        restoreStatus.font = .preferredFont(forTextStyle: .subheadline)
+        restoreStatus.textColor = .secondaryLabelColor
+        restoreStatus.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         stack.addArrangedSubview(restoreStatus)
+        restoreStatus.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
         view = stack.page()
         showLastBackup()

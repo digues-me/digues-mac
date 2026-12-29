@@ -30,7 +30,7 @@ final class QRCodeSheetController: NSViewController {
     private var copyFeedbackTask: Task<Void, Never>?
 
     private let titleLabel = NSTextField(labelWithString: "")
-    private let qrCard = NSView()
+    private let qrCard = QRCardView()
     private let qrLayer = CALayer()
     private let badgeBox = NSView()
     private let badgeImageView = NSImageView()
@@ -81,15 +81,10 @@ final class QRCodeSheetController: NSViewController {
         titleLabel.stringValue = pageTitle
         titleLabel.isHidden = embedded
 
-        qrCard.wantsLayer = true
-        qrCard.layer?.backgroundColor = NSColor.white.cgColor
-        qrCard.layer?.cornerRadius = 14
-        qrCard.layer?.borderColor = NSColor.separatorColor.cgColor
-        qrCard.layer?.borderWidth = 1
-
         qrLayer.magnificationFilter = .nearest
         qrLayer.minificationFilter = .nearest
         qrLayer.contentsGravity = .resizeAspect
+        qrLayer.actions = ["contents": NSNull()]
         qrCard.layer?.addSublayer(qrLayer)
 
         badgeBox.wantsLayer = true
@@ -554,5 +549,35 @@ final class QRCodeSheetController: NSViewController {
 
     @objc private func closeSheet() {
         presentingViewController?.dismiss(self)
+    }
+}
+
+@MainActor
+private final class QRCardView: NSView {
+    override var wantsUpdateLayer: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.white.cgColor
+        layer?.cornerRadius = 14
+        layer?.borderWidth = 1
+        updateLayer()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func updateLayer() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer?.borderColor = NSColor.separatorColor.cgColor
+            CATransaction.commit()
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
     }
 }

@@ -24,7 +24,7 @@ final class AppearanceSettingsViewController: NSViewController {
     private var importing: Task<Void, Never>?
 
     override func loadView() {
-        preferredContentSize = NSSize(width: 580, height: 400)
+        preferredContentSize = NSSize(width: 580, height: 460)
         let root = AppearanceSettingsView(frame: CGRect(origin: .zero, size: preferredContentSize))
         root.changed = { [weak self] in if self?.isViewLoaded == true { self?.sync() } }
         grid.columnSpacing = 16
@@ -43,7 +43,7 @@ final class AppearanceSettingsViewController: NSViewController {
         for icon in AppIconChoice.allCases {
             icons.addItem(withTitle: String(localized: icon.title))
             let image = MacAppIcon.image(for: icon) ?? NSImage(named: NSImage.applicationIconName)?.copy() as? NSImage
-            image?.size = NSSize(width: 24, height: 24)
+            image?.size = NSSize(width: 16, height: 16)
             icons.lastItem?.image = image
         }
         addPopup(icons, #selector(pickIcon))
@@ -62,6 +62,7 @@ final class AppearanceSettingsViewController: NSViewController {
         for field in [sizeValue, radiusValue] {
             field.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
             field.textColor = .secondaryLabelColor
+            field.widthAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
         }
         emoji.target = self
         emoji.action = #selector(setEmoji)
@@ -99,6 +100,7 @@ final class AppearanceSettingsViewController: NSViewController {
             grid.centerXAnchor.constraint(equalTo: root.centerXAnchor),
             grid.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: 16),
             grid.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -16),
+            grid.bottomAnchor.constraint(lessThanOrEqualTo: root.bottomAnchor, constant: -24),
         ])
         view = root
         loop = ObservationLoop { [weak self] in self?.sync() }
@@ -139,7 +141,6 @@ final class AppearanceSettingsViewController: NSViewController {
         let tint = store.macPalette(isDark: isDark)?.accent ?? NSColor(store.theme(isDark: isDark).accent)
         modes.selectedSegmentBezelColor = tint
         for slider in [size, radius] { slider.trackFillColor = tint }
-        for check in [emoji, edges, blur, dim] + features.map(\.1) { check.contentTintColor = tint }
         modes.selectedSegment = NewDesignMode.allCases.firstIndex(of: store.settings.mode) ?? 0
         while accent.numberOfItems > 1 { accent.removeItem(at: accent.numberOfItems - 1) }
         for choice in NewDesignThemeCatalog.solidAccents {

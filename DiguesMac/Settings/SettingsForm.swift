@@ -33,7 +33,6 @@ final class SettingsForm: NSStackView {
 
     func note(_ text: String) {
         let label = NSTextField(wrappingLabelWithString: text)
-        label.preferredMaxLayoutWidth = 540
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         label.font = .preferredFont(forTextStyle: .subheadline)
         label.textColor = .secondaryLabelColor

@@ -293,10 +293,13 @@ final class ChatAutocompleteView: NSView, NSTableViewDataSource, NSTableViewDele
             table.selectRowIndexes([selection], byExtendingSelection: false)
             table.scrollRowToVisible(selection)
         } else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             for (i, tile) in tiles.enumerated() {
                 tile.layer?.borderWidth = i == selection ? 3 : 0
                 tile.setAccessibilitySelected(i == selection)
             }
+            CATransaction.commit()
             strip.scrollToVisible(tiles[selection].frame)
         }
     }
@@ -480,6 +483,7 @@ private final class ChatResultTile: NSButton {
         layer?.masksToBounds = true
         layer?.backgroundColor = NSColor.quaternaryLabelColor.cgColor
         picture.contentsGravity = .resizeAspectFill
+        picture.actions = ["bounds": NSNull(), "position": NSNull(), "contents": NSNull()]
         layer?.addSublayer(picture)
         setAccessibilityLabel(label)
     }
@@ -488,6 +492,9 @@ private final class ChatResultTile: NSButton {
 
     override func layout() {
         super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         picture.frame = bounds
+        CATransaction.commit()
     }
 }
