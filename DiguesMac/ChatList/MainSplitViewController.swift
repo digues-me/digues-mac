@@ -28,6 +28,7 @@ final class MainSplitViewController: NSSplitViewController {
     private var eventToken: UUID?
     private var switching: Task<Void, Never>?
     private var opening: Task<Void, Never>?
+    private var webxdcRouteTask: Task<Void, Never>?
     private weak var loadingChat: ChatViewController?
     private var requestedId: Int?
     private var requestedMessage: Int?
@@ -89,7 +90,7 @@ final class MainSplitViewController: NSSplitViewController {
                 case .ready(self.accountId) = self.model.phase
             else { return }
             self.model.chatToOpen = nil
-            self.open(chatId: route.chatId, messageId: route.messageId)
+            self.handleRoute(route)
         }
     }
 
@@ -249,10 +250,84 @@ final class MainSplitViewController: NSSplitViewController {
         return true
     }
 
+    private func handleRoute(_ route: PendingChat) {
+        webxdcRouteTask?.cancel()
+        guard let pending = route.webxdc else {
+            open(chatId: route.chatId, messageId: route.messageId)
+            return
+        }
+        webxdcRouteTask = Task { [weak self] in
+            guard let self else { return }
+            let resolved = await resolvePendingWebxdc(pending, accountId: route.accountId, chatId: route.chatId)
+            guard !Task.isCancelled, case .ready(self.accountId) = self.model.phase else { return }
+            let initialMessageId: Int? =
+                if let explicit = route.messageId {
+                    explicit
+                } else if case .scrollToMessage(let id) = resolved?.destination {
+                    id
+                } else {
+                    nil
+                }
+            open(chatId: route.chatId, messageId: initialMessageId)
+            if let resolved, case .webApp(_, let href) = resolved.destination,
+                resolved.message.downloadState != "Available",
+                resolved.message.downloadState != "Failure",
+                resolved.message.downloadState != "InProgress"
+            {
+                WebxdcStore.shared.attach(client: session.client, events: session.macEvents)
+                WebxdcWindow.open(
+                    session: session, accountId: route.accountId, message: resolved.message, href: href,
+                    isOneToOneBotChat: resolved.isOneToOneBot,
+                    onScrollToMessage: { [weak self] id in self?.open(chatId: route.chatId, messageId: id) })
+            }
+        }
+    }
+
+    private struct ResolvedPendingWebxdc {
+        let message: ChatMessage
+        let isOneToOneBot: Bool
+        let destination: WebxdcOpenDestination
+    }
+
+    private func resolvePendingWebxdc(
+        _ pending: PendingWebxdc, accountId: Int, chatId: Int
+    ) async -> ResolvedPendingWebxdc? {
+        guard let raw = try? await session.client.getMessage(accountId: accountId, messageId: pending.messageId) else {
+            return nil
+        }
+        var target = raw
+        var href = pending.href
+        if raw.systemMessageType == "WebxdcInfoMessage" {
+            if href == nil {
+                href = try? await session.client.request("get_webxdc_href", [accountId, raw.id], as: String?.self)
+            }
+            guard let parentId = raw.parentId,
+                let parent = try? await session.client.getMessage(accountId: accountId, messageId: parentId)
+            else { return nil }
+            target = parent
+        }
+        guard target.chatId == chatId, target.viewType == "Webxdc" else { return nil }
+        let isOneToOneBot: Bool
+        if !target.isOutgoing,
+            let chatInfo = try? await session.client.getBasicChatInfo(accountId: accountId, chatId: chatId),
+            chatInfo.chatType == "Single",
+            let sender = try? await session.client.request(
+                "get_contact", [accountId, target.fromId], as: PeerContact.self)
+        {
+            isOneToOneBot = sender.isBot
+        } else {
+            isOneToOneBot = false
+        }
+        let destination = await WebxdcRouting.destination(
+            for: target, accountId: accountId, href: href, isOneToOneBotChat: isOneToOneBot, client: session.client)
+        return ResolvedPendingWebxdc(message: target, isOneToOneBot: isOneToOneBot, destination: destination)
+    }
+
     isolated deinit {
         if let eventToken { session.macEvents.unregister(eventToken) }
         opening?.cancel()
         switching?.cancel()
+        webxdcRouteTask?.cancel()
         routeLoop?.cancel()
     }
 

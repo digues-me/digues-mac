@@ -483,6 +483,25 @@ struct ChatCompositionTests {
         #expect(BubbleImageCache.pixelSize(path) == CGSize(width: 75, height: 150))
     }
 
+    @Test func botChatSuppressesLinkPreviewsInComposer() async throws {
+        defer {
+            PresenceStore.shared.forget(accountId: account)
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: drafts)
+        }
+        let core = FakeChatCore(singleContactId: 42, isBotPeer: true)
+        let chat = store(core)
+        await chat.loadNow()
+        let buffer = ChatComposition.open(chat)
+        buffer.setInput("See https://example.org/docs")
+        #expect(buffer.typedURL?.absoluteString == "https://example.org/docs")
+        PresenceStore.shared.markNativeSupported(accountId: account, chatId: chat.chatId)
+        #expect(chat.isWebxdcNativeBotChat)
+        #expect(buffer.typedURL == nil)
+        buffer.leave()
+        await buffer.save()?.value
+    }
+
     private func stagedFile(filename: String = "upload.txt") throws -> OutgoingAttachment {
         let directory = FileManager.default.temporaryDirectory.appending(path: "DiguesUpload-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)

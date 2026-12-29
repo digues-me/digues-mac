@@ -232,8 +232,10 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         }
         bar.copyMessages = { [weak self] in
             guard let self else { return }
+            let cleans = UserDefaults.standard.bool(forKey: PastedLinkCleaner.receivedKey)
             let text = history.selectedMessages.map {
-                $0.text.isEmpty ? $0.fileName ?? $0.viewType : MessageMarkup.plainText($0.text)
+                let displayed = PastedLinkCleaner.cleanedReceived($0, enabled: cleans) ?? $0.text
+                return displayed.isEmpty ? $0.fileName ?? $0.viewType : MessageMarkup.plainText(displayed)
             }.joined(separator: "\n")
             SystemActions.copy(text)
             history.cancelSelection()
@@ -344,7 +346,10 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         case .download: Task { await store.download(message) }
         case .webxdc:
             guard StickerPackInstall.isPack(message.fileName) else {
-                WebxdcWindow.open(session: session, accountId: store.accountId, message: message)
+                WebxdcWindow.open(
+                    session: session, accountId: store.accountId, message: message,
+                    isOneToOneBotChat: store.isOneToOneBotChat,
+                    onScrollToMessage: { [weak self] in self?.history.jump(to: $0) })
                 return
             }
             // A pack still being checked waits for its preview rather than opening the gallery app for a moment.

@@ -42,18 +42,18 @@ import WebKit
         defer { try? FileManager.default.removeItem(at: directory) }
         let session = try CoreSession(directory: directory)
         let message = try ChatHistoryFixture.message(12, fields: ["viewType": "Webxdc", "fileName": "counter.xdc"])
-        func open(_ account: Int) -> WebxdcWindow {
-            WebxdcWindow.open(session: session, accountId: account, message: message, dataStore: .nonPersistent())
+        func open(_ account: Int) throws -> WebxdcWindow {
+            try #require(WebxdcWindow.open(session: session, accountId: account, message: message, dataStore: .nonPersistent()))
         }
-        let first = open(70001)
-        let second = open(70002)
-        #expect(first === open(70001))
+        let first = try open(70001)
+        let second = try open(70002)
+        #expect(first === (try open(70001)))
         #expect(first !== second)
         first.close()
         #expect(first.window?.contentView == nil)
-        let reopened = open(70001)
+        let reopened = try open(70001)
         #expect(first !== reopened)
-        #expect(second === open(70002))
+        #expect(second === (try open(70002)))
         #expect(WebxdcStore.dataStore(accountId: 70001, messageId: 12) != WebxdcStore.dataStore(accountId: 70002, messageId: 12))
         reopened.close()
         second.close()
@@ -96,6 +96,84 @@ import WebKit
         page.stop()
         core.open.yield()
         #expect(await sent.next()?.contains("second") == true)
+    }
+
+    @Test(arguments: [WebxdcNativeType.presenceV1, .botAvatarV1, .botConfigV1])
+    func openDecisionIgnoresSilentNativePacks(_ type: WebxdcNativeType) throws {
+        let message = try ChatHistoryFixture.message(
+            21, text: "",
+            fields: ["viewType": "Webxdc", "file": "/tmp/app.xdc", "fileName": "app.xdc", "downloadState": "Done"])
+        #expect(
+            WebxdcWindow.openDecision(
+                message: message, isOneToOneBotChat: true, nativeResolution: .supported(type),
+                webxdcInfo: nil, pollState: nil) == .ignore)
+        #expect(
+            WebxdcWindow.openDecision(
+                message: message, isOneToOneBotChat: false, nativeResolution: .supported(type),
+                webxdcInfo: nil, pollState: nil) == .ignore)
+    }
+
+    @Test func openDecisionBlocksPendingNativeResolutionAndScrollsIncomingBotAsk() throws {
+        let incoming = try ChatHistoryFixture.message(
+            22, text: "",
+            fields: [
+                "viewType": "Webxdc", "file": "/tmp/ask.xdc", "fileName": "ask.xdc", "downloadState": "Done",
+                "fromId": 10,
+            ])
+        #expect(
+            WebxdcWindow.openDecision(
+                message: incoming, isOneToOneBotChat: true, nativeResolution: nil,
+                webxdcInfo: nil, pollState: nil) == .ignore)
+        #expect(
+            WebxdcWindow.openDecision(
+                message: incoming, isOneToOneBotChat: true, nativeResolution: .supported(.askV1),
+                webxdcInfo: nil, pollState: nil) == .scrollToMessage(22))
+        #expect(
+            WebxdcWindow.openDecision(
+                message: incoming, isOneToOneBotChat: true, nativeResolution: .unsupported,
+                webxdcInfo: nil, pollState: nil) == .open)
+    }
+
+    @Test(arguments: ["InProgress", "Available", "Failure"])
+    func openDecisionIgnoresUnreadyDownloadStates(_ state: String) throws {
+        let message = try ChatHistoryFixture.message(
+            23, text: "",
+            fields: ["viewType": "Webxdc", "fileName": "counter.xdc", "downloadState": state])
+        #expect(
+            WebxdcWindow.openDecision(
+                message: message, isOneToOneBotChat: false, nativeResolution: .unsupported,
+                webxdcInfo: nil, pollState: nil) == .ignore)
+    }
+
+    @Test func openDecisionIgnoresUnresolvedDiguesPoll() throws {
+        let message = try ChatHistoryFixture.message(
+            24, text: "",
+            fields: ["viewType": "Webxdc", "file": "/tmp/poll.xdc", "fileName": "poll.xdc", "downloadState": "Done"])
+        let pollInfo = WebxdcInfo(
+            name: "Poll", icon: "", document: nil, summary: nil, sourceCodeUrl: PollSchema.sourceCodeURL,
+            internetAccess: false, selfAddr: "me@example.org", isAppSender: false, isBroadcast: false,
+            sendUpdateInterval: 0, sendUpdateMaxSize: 1024)
+        #expect(
+            WebxdcWindow.openDecision(
+                message: message, isOneToOneBotChat: false, nativeResolution: .unsupported,
+                webxdcInfo: pollInfo, pollState: nil) == .ignore)
+    }
+
+    @Test func broadcastSubscribersCanSendWebxdcUpdatesOnlyWhenAccepted() throws {
+        func chat(id: Int, type: String, canSend: Bool, request: Bool) throws -> ChatInfo {
+            let json = """
+                {"id":\(id),"name":"Chat","color":"#123456","chatType":"\(type)","archived":false,"pinned":false,\
+                "isMuted":false,"isSelfTalk":false,"isDeviceChat":false,"isContactRequest":\(request),\
+                "freshMessageCounter":0,"contactIds":[],"canSend":\(canSend)}
+                """
+            return try JSONDecoder().decode(ChatInfo.self, from: Data(json.utf8))
+        }
+        let accepted = try chat(id: 1, type: "InBroadcast", canSend: false, request: false)
+        let request = try chat(id: 2, type: "InBroadcast", canSend: false, request: true)
+        let readOnlyGroup = try chat(id: 3, type: "Group", canSend: false, request: false)
+        #expect(ChatChange.canSendWebxdcUpdate(in: accepted))
+        #expect(!ChatChange.canSendWebxdcUpdate(in: request))
+        #expect(!ChatChange.canSendWebxdcUpdate(in: readOnlyGroup))
     }
 }
 

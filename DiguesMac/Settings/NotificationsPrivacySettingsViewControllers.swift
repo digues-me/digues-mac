@@ -171,6 +171,11 @@ final class PrivacySettingsViewController: NSViewController {
     private lazy var cleanLinksCheck = NSButton(
         checkboxWithTitle: String(localized: "Remove tracking from pasted links"), target: self,
         action: #selector(cleanLinksToggled))
+    private lazy var cleanReceivedLinksCheck = NSButton(
+        checkboxWithTitle: String(localized: "Received Links"), target: self,
+        action: #selector(cleanReceivedLinksToggled))
+    private let cleanReceivedLinksNote = NSTextField(
+        wrappingLabelWithString: String(localized: "Cleans links in messages you receive"))
     private let readReceiptsCheck = NSButton(checkboxWithTitle: String(localized: "Send read receipts"), target: nil, action: nil)
     private let readReceiptsNote = NSTextField(
         wrappingLabelWithString: String(localized: "Let contacts know when you have read their messages."))
@@ -186,7 +191,7 @@ final class PrivacySettingsViewController: NSViewController {
     init(model: AppModel) {
         self.model = model
         super.init(nibName: nil, bundle: nil)
-        preferredContentSize = NSSize(width: 540, height: 390)
+        preferredContentSize = NSSize(width: 540, height: 430)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -230,15 +235,18 @@ final class PrivacySettingsViewController: NSViewController {
         }
         let cleanRow = NSStackView(views: [cleanLinksCheck, filterButton])
         cleanRow.spacing = 8
+        cleanReceivedLinksNote.font = .systemFont(ofSize: 11)
+        cleanReceivedLinksNote.textColor = .secondaryLabelColor
         let stack = NSStackView(views: [
-            hidden, relay, readReceiptsCheck, readReceiptsNote, sends, linkPreviewsCheck, linkPreviewsNote, cleanRow, statusLabel,
+            hidden, relay, readReceiptsCheck, readReceiptsNote, sends, linkPreviewsCheck, linkPreviewsNote, cleanRow,
+            cleanReceivedLinksCheck, cleanReceivedLinksNote, statusLabel,
         ])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 8
         stack.setCustomSpacing(14, after: readReceiptsNote)
         stack.setCustomSpacing(16, after: linkPreviewsNote)
-        stack.setCustomSpacing(16, after: cleanRow)
+        stack.setCustomSpacing(16, after: cleanReceivedLinksNote)
         stack.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(stack)
 
@@ -248,6 +256,7 @@ final class PrivacySettingsViewController: NSViewController {
             stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -28),
             readReceiptsNote.widthAnchor.constraint(equalTo: stack.widthAnchor),
             linkPreviewsNote.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            cleanReceivedLinksNote.widthAnchor.constraint(equalTo: stack.widthAnchor),
 
         ])
 
@@ -271,9 +280,14 @@ final class PrivacySettingsViewController: NSViewController {
         }
     }
 
+    private var linkCleaningEnabled: Bool {
+        cleanLinksCheck.state == .on || cleanReceivedLinksCheck.state == .on
+    }
+
     private func reloadValues() {
         cleanLinksCheck.state = UserDefaults.standard.bool(forKey: PastedLinkCleaner.preferenceKey) ? .on : .off
-        filterButton.isEnabled = cleanLinksCheck.state == .on && filterDownload == nil
+        cleanReceivedLinksCheck.state = UserDefaults.standard.bool(forKey: PastedLinkCleaner.receivedKey) ? .on : .off
+        filterButton.isEnabled = linkCleaningEnabled && filterDownload == nil
         linkPreviewsCheck.state = PrivacyPreferences.linkPreviewsEnabled() ? .on : .off
         loadTask?.cancel()
         loadedReadReceipts = nil
@@ -336,7 +350,7 @@ final class PrivacySettingsViewController: NSViewController {
             filterDownload = Task {
                 defer {
                     filterDownload = nil
-                    filterButton.isEnabled = cleanLinksCheck.state == .on
+                    filterButton.isEnabled = linkCleaningEnabled
                 }
                 do {
                     try await TrackingFilterStore.shared.apply(field.stringValue, model: model)
@@ -347,8 +361,14 @@ final class PrivacySettingsViewController: NSViewController {
     }
 
     @objc private func cleanLinksToggled() {
-        filterButton.isEnabled = cleanLinksCheck.state == .on && filterDownload == nil
+        filterButton.isEnabled = linkCleaningEnabled && filterDownload == nil
         UserDefaults.standard.set(cleanLinksCheck.state == .on, forKey: PastedLinkCleaner.preferenceKey)
+    }
+
+    @objc private func cleanReceivedLinksToggled() {
+        filterButton.isEnabled = linkCleaningEnabled && filterDownload == nil
+        UserDefaults.standard.set(cleanReceivedLinksCheck.state == .on, forKey: PastedLinkCleaner.receivedKey)
+        PastedLinkCleaner.forgetReceived()
     }
 
     @objc private func linkPreviewsToggled() {

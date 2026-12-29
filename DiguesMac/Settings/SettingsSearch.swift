@@ -107,7 +107,8 @@ enum SettingsSearch {
         case .privacy:
             [
                 Option("Send read receipts"), Option("Send Link Previews"), Option("Load Missing Previews"),
-                Option("Remove tracking from pasted links"), Option("Custom filter list"), Option("Always Relay Calls"),
+                Option("Remove tracking from pasted links"), Option("Received Links"), Option("Custom filter list"),
+                Option("Always Relay Calls"),
                 Option("Hide in App Switcher"),
             ]
         case .notifications:

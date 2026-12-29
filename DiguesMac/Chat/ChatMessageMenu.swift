@@ -41,10 +41,12 @@ extension ChatViewController {
             groups.append(rows)
             rows = []
         }
+        let cleansReceived = UserDefaults.standard.bool(forKey: PastedLinkCleaner.receivedKey)
+        let displayedText = PastedLinkCleaner.cleanedReceived(message, enabled: cleansReceived) ?? message.text
         if let fragment {
             add(String(localized: "Copy Selected Text"), "doc.on.doc", key: "c") { SystemActions.copy(fragment) }
         } else if !message.text.isEmpty {
-            add(String(localized: "Copy"), "doc.on.doc", key: "c") { SystemActions.copy(MessageMarkup.plainText(message.text)) }
+            add(String(localized: "Copy"), "doc.on.doc", key: "c") { SystemActions.copy(MessageMarkup.plainText(displayedText)) }
         }
         if message.viewType == "Text" {
             let text = MessageSpeech.spokenText(message.text)
@@ -52,7 +54,7 @@ extension ChatViewController {
                 add(String(localized: "Read Aloud"), "speaker.wave.2") { MessageSpeech.shared.read(text) }
             }
         }
-        if !message.text.isEmpty, case let text = fragment ?? MessageMarkup.plainText(message.text),
+        if !message.text.isEmpty, case let text = fragment ?? MessageMarkup.plainText(displayedText),
             let source = ChatMessageTranslation.foreignLanguage(of: text)
         {
             add(String(localized: "Translate"), "translate") { [weak self] in

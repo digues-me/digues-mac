@@ -244,12 +244,19 @@ final class ChatListCellView: NSTableCellView, SidebarThemedCell {
         return item.chatType != "Single"
     }
 
+    private func cleanedSummaryText(_ item: ChatListItem) -> String {
+        let isOutgoing = (20...28).contains(item.summaryStatus)  // DC_STATE_OUT_*
+        guard !isDraft, !isOutgoing else { return item.summaryText2 }
+        let cleans = UserDefaults.standard.bool(forKey: PastedLinkCleaner.receivedKey)
+        return PastedLinkCleaner.cleanedShown(item.summaryText2, enabled: cleans) ?? item.summaryText2
+    }
+
     /// `/me waves` reads "Name waves". Core's prefix is "Me" for our own messages and empty for the peer's in a 1:1 chat.
     private var actionPreview: String? {
         guard let item, !isDraft else { return nil }
         let isOutgoing = (20...28).contains(item.summaryStatus)  // DC_STATE_OUT_*
         let name = isOutgoing ? selfName ?? item.summaryText1 : item.summaryText1.isEmpty ? item.name : item.summaryText1
-        return MessageMarkup.actionPreview(item.summaryText2, by: name)
+        return MessageMarkup.actionPreview(cleanedSummaryText(item), by: name)
     }
 
     private var previewText: NSAttributedString {
@@ -271,7 +278,7 @@ final class ChatListCellView: NSTableCellView, SidebarThemedCell {
                     string: String(localized: "Contact request") + ": ", attributes: [.foregroundColor: prefix]))
         }
         // Core joins a summary's lines with spaces, so later `>` quote markers land mid-line; drop them too.
-        let summary = MessageMarkup.preview(item.summaryText2).replacingOccurrences(of: " > ", with: " ")
+        let summary = MessageMarkup.preview(cleanedSummaryText(item)).replacingOccurrences(of: " > ", with: " ")
         text.append(NSAttributedString(string: summary, attributes: [.foregroundColor: body]))
         text.addAttribute(.font, value: MacTypography.chatListPreview, range: NSRange(location: 0, length: text.length))
         if showsMediaThumb {

@@ -105,7 +105,12 @@ final class ChatPinnedBar: NSButton {
     private func updateText() {
         guard let index = shownIndex else { return }
         let number = index + 1, count = pins.count
-        let summary = pins[index].pinnedSummary
+        let cleans = UserDefaults.standard.bool(forKey: PastedLinkCleaner.receivedKey)
+        let message = pins[index]
+        let summary =
+            message.isOutgoing || message.isInfo
+            ? message.pinnedSummary
+            : (PastedLinkCleaner.cleanedShown(message.pinnedSummary, enabled: cleans) ?? message.pinnedSummary)
         heading.stringValue = count > 1 ? String(localized: "Pinned Message #\(number)") : String(localized: "Pinned Message")
         preview.stringValue = summary
         setAccessibilityLabel(
@@ -180,7 +185,11 @@ private final class PinnedListRow: NSButton {
         sender.stringValue = message.overrideSenderName ?? message.sender.displayName
         sender.font = MacTypography.chatListDate
         sender.textColor = .secondaryLabelColor
-        summary.stringValue = message.pinnedSummary
+        let cleans = UserDefaults.standard.bool(forKey: PastedLinkCleaner.receivedKey)
+        summary.stringValue =
+            message.isOutgoing || message.isInfo
+            ? message.pinnedSummary
+            : (PastedLinkCleaner.cleanedShown(message.pinnedSummary, enabled: cleans) ?? message.pinnedSummary)
         summary.font = MacTypography.body
         for label in [sender, summary] {
             label.lineBreakMode = .byTruncatingTail

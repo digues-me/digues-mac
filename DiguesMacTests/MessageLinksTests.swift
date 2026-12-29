@@ -229,4 +229,28 @@ struct MessageLinksTests {
         #expect(LinkPreviewStore.key(for: a) != LinkPreviewStore.key(for: b))
         #expect(LinkPreviewStore.key(for: a).count == 64)
     }
+
+    @MainActor @Test func rowLayoutCleansReceivedLinksAndQuotesWhenEnabled() throws {
+        let incoming = try ChatHistoryFixture.message(
+            51, text: "Check https://example.org/p?utm_source=x&keep=1 and `https://example.org/code?utm_source=x`",
+            fields: [
+                "fromId": 10,
+                "quote": ["kind": "WithMessage", "text": "See https://youtu.be/abc?si=track&t=5", "messageId": 50],
+            ])
+        let outgoing = try ChatHistoryFixture.message(
+            52, text: "Check https://example.org/p?utm_source=x&keep=1", fields: ["fromId": 1])
+        let itemIn = HistoryItem.message(
+            incoming, position: .standalone, showsName: false, showsAvatar: false, groupColumn: false, key: 51)
+        let itemOut = HistoryItem.message(
+            outgoing, position: .standalone, showsName: false, showsAvatar: false, groupColumn: false, key: 52)
+        var options = ChatRowOptions()
+        options.cleanReceivedLinks = true
+
+        let cleanedIn = ChatRowLayout(entry: .item(itemIn), width: 360, style: ChatRowStyle(), options: options)
+        #expect(cleanedIn.bodyText == "Check https://example.org/p?keep=1 and https://example.org/code?utm_source=x")
+        #expect(cleanedIn.parts.map(\.layout.text.string).contains("See https://youtu.be/abc?t=5"))
+
+        let unchangedOut = ChatRowLayout(entry: .item(itemOut), width: 360, style: ChatRowStyle(), options: options)
+        #expect(unchangedOut.bodyText == "Check https://example.org/p?utm_source=x&keep=1")
+    }
 }

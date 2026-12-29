@@ -73,8 +73,10 @@ final class ChatComposerAccessoryView: NSView {
         let sender = message.overrideSenderName ?? message.sender.displayName
         let name = sender.isEmpty ? (message.isOutgoing ? String(localized: "You") : message.sender.address) : sender
         header.stringValue = editing ? String(localized: "Edit Message") : name
+        let cleans = UserDefaults.standard.bool(forKey: PastedLinkCleaner.receivedKey)
+        let messageText = editing ? message.text : (PastedLinkCleaner.cleanedReceived(message, enabled: cleans) ?? message.text)
         body.stringValue =
-            (fragment ?? (message.text.isEmpty ? Self.kind(of: message) : MessageMarkup.preview(message.text)))
+            (fragment ?? (messageText.isEmpty ? Self.kind(of: message) : MessageMarkup.preview(messageText)))
             .replacingOccurrences(of: "\n", with: " ")
         let label = editing ? String(localized: "Cancel editing") : String(localized: "Cancel reply")
         dismiss.toolTip = editing ? shortcutTip(label, "⎋") : label

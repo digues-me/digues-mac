@@ -110,7 +110,26 @@ final class ChatEditor: NSTextView {
     }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        attachmentDestination(sender)?.performDragOperation(sender) ?? super.performDragOperation(sender)
+        if let pane = attachmentDestination(sender) { return pane.performDragOperation(sender) }
+        if isEditable, UserDefaults.standard.bool(forKey: PastedLinkCleaner.preferenceKey),
+            let text = droppedLinkText(from: sender.draggingPasteboard)
+        {
+            let cleaned = PastedLinkCleaner.clean(
+                text, filter: TrackingFilterStore.shared.filter, skipping: PastedLinkCleaner.codeRanges(text))
+            if cleaned != text {
+                let point = convert(sender.draggingLocation, from: nil)
+                let index = characterIndexForInsertion(at: point)
+                insertText(cleaned, replacementRange: NSRange(location: index, length: 0))
+                return true
+            }
+        }
+        return super.performDragOperation(sender)
+    }
+
+    private func droppedLinkText(from pasteboard: NSPasteboard) -> String? {
+        if let string = pasteboard.string(forType: .string) { return string }
+        if let raw = pasteboard.string(forType: .URL), URL(string: raw)?.isFileURL != true { return raw }
+        return nil
     }
 
     override func paste(_ sender: Any?) {
@@ -132,7 +151,8 @@ final class ChatEditor: NSTextView {
         guard isEditable, UserDefaults.standard.bool(forKey: PastedLinkCleaner.preferenceKey),
             let text = pasteboard.string(forType: .string) ?? pasteboard.string(forType: .URL)
         else { return super.pasteAsPlainText(sender) }
-        let cleaned = PastedLinkCleaner.clean(text, filter: TrackingFilterStore.shared.filter)
+        let cleaned = PastedLinkCleaner.clean(
+            text, filter: TrackingFilterStore.shared.filter, skipping: PastedLinkCleaner.codeRanges(text))
         if cleaned == text { return super.pasteAsPlainText(sender) }
         insertText(cleaned, replacementRange: selectedRange())
     }
