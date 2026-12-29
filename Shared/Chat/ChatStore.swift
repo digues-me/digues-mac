@@ -1416,9 +1416,13 @@ final class ChatStore {
             let missingPins = (pinnedIds ?? []).filter { knownLoaded[$0] == nil }
             let quotedImageIds = Set(loaded.compactMap { $0.quote?.image != nil ? $0.quote?.messageId : nil })
             let missingQuotes = Array(quotedImageIds.filter { knownLoaded[$0] == nil && quoteSpoilerState[$0] == nil })
-            async let mediaPrep: Void = prepare(warmSlice)
+            let isColdInitialLoad = messages.isEmpty && customPrepare == nil
+            async let mediaPrep: Void =
+                isColdInitialLoad
+                ? ChatPreload.run({ await self.prepare(warmSlice) }, timeout: .milliseconds(50))
+                : prepare(warmSlice)
             async let callsTask = readCalls(of: loaded)
-            async let reactorsTask = readReactors(of: loaded)
+            async let reactorsTask: [Int: MessageReactors]? = isColdInitialLoad ? nil : readReactors(of: loaded)
             async let vcardsTask = readVCards(of: loaded)
             async let fetchedPinsTask =
                 missingPins.isEmpty ? [:] : (try? await client.getMessages(accountId: accountId, messageIds: missingPins))
@@ -1456,7 +1460,16 @@ final class ChatStore {
             }
             let loadedIds = Set(loaded.map(\.id))
             self.calls = calls
-            self.reactors = reactors
+            if let reactors {
+                self.reactors = reactors
+            } else {
+                Task { [weak self] in
+                    guard let self else { return }
+                    let fetchedReactors = await self.readReactors(of: loaded)
+                    guard !Task.isCancelled, self.localGeneration == generation, self.pageRevision == version else { return }
+                    self.reactors = fetchedReactors
+                }
+            }
             self.vcards = vcards
             self.quoteSpoilerState = nextQuoteSpoilers
             self.saveLinks = fetchedSaveLinks.filter { loadedIds.contains($0.key) }

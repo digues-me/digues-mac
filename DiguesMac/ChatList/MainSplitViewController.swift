@@ -33,10 +33,16 @@ final class MainSplitViewController: NSSplitViewController {
     private var opening: Task<Void, Never>?
     private var webxdcRouteTask: Task<Void, Never>?
     private weak var loadingChat: ChatViewController?
+    private static let cachedChatLimit = 8
+    private var chatCache: [Int: ChatViewController] = [:]
+    private var chatCacheOrder: [Int] = []
     private var requestedId: Int?
     private var requestedMessage: Int?
     var onShowInfo: ((Int) -> Void)? {
-        didSet { if let chat = detailHost.currentChat { installInfo(in: chat) } }
+        didSet {
+            if let chat = detailHost.currentChat { installInfo(in: chat) }
+            for chat in chatCache.values { installInfo(in: chat) }
+        }
     }
 
     init(session: CoreSession, accountId: Int, model: AppModel) {
@@ -233,6 +239,19 @@ final class MainSplitViewController: NSSplitViewController {
         chat.onOpenProfile = onShowInfo
     }
 
+    private func rememberChat(_ chat: ChatViewController) {
+        let id = chat.store.chatId
+        chatCache[id] = chat
+        chatCacheOrder.removeAll { $0 == id }
+        chatCacheOrder.append(id)
+        while chatCacheOrder.count > Self.cachedChatLimit {
+            let evictedId = chatCacheOrder.removeFirst()
+            if evictedId != detailHost.currentChat?.store.chatId {
+                chatCache.removeValue(forKey: evictedId)?.abandonPreload()
+            }
+        }
+    }
+
     private func open(chatId: Int, item: ChatListItem?, messageId: Int?) {
         onNavigate?()
         if requestedId == chatId, let current = detailHost.currentChat, current.store.chatId == chatId {
@@ -247,6 +266,12 @@ final class MainSplitViewController: NSSplitViewController {
         requestedMessage = messageId
         if let current = detailHost.currentChat, current.store.chatId == chatId {
             if let messageId { current.jump(to: messageId) }
+            return
+        }
+        if let cached = chatCache[chatId] {
+            rememberChat(cached)
+            detailHost.setChat(cached)
+            if let messageId { cached.jump(to: messageId) }
             return
         }
         let next = ChatViewController(session: session, accountId: accountId, chatId: chatId, item: item, messageId: messageId)
@@ -271,6 +296,7 @@ final class MainSplitViewController: NSSplitViewController {
                 return
             }
             self.loadingChat = nil
+            self.rememberChat(next)
             detailHost.setChat(next)
         }
     }
@@ -280,6 +306,8 @@ final class MainSplitViewController: NSSplitViewController {
     }
 
     func chatWasDeleted(_ id: Int) {
+        chatCache.removeValue(forKey: id)?.abandonPreload()
+        chatCacheOrder.removeAll { $0 == id }
         guard requestedId == id else { return }
         requestedId = nil
         requestedMessage = nil

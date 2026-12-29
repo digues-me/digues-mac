@@ -206,7 +206,7 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         observeEvents()
         store.opensAtFirstUnread = initialMessage == nil
         async let wallpapers: Void = AppearanceStore.shared.prepareWallpapers()
-        await ChatPreload.load(store, timeout: Snapshot.isEnabled ? .seconds(5) : .milliseconds(250))
+        await ChatPreload.load(store, timeout: Snapshot.isEnabled ? .seconds(5) : .milliseconds(120))
         await wallpapers
         guard !Task.isCancelled else { return }
         view.frame = CGRect(origin: .zero, size: size)
