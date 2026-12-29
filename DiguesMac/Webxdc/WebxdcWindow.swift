@@ -9,6 +9,10 @@ import WebKit
     private let page: WebxdcPage
     private var startTask: Task<Void, Never>?
     private var shareTask: Task<Void, Never>?
+    private var eventToken: UUID?
+    private var askWatchTask: Task<Void, Never>?
+    /// Tracks an explicitly opened `ask` v1 card so the window auto-closes once it transitions to a terminal state.
+    private var autoCloseAsk = false
 
     @discardableResult
     static func open(session: CoreSession, accountId: Int, message: ChatMessage, dataStore: WKWebsiteDataStore? = nil)
@@ -67,6 +71,7 @@ import WebKit
             spinner?.removeFromSuperview()
             self?.showError(error)
         }
+        eventToken = session.macEvents.register { [weak self] in self?.handle($0) }
         startTask = Task { [weak self, page] in
             do {
                 let info: WebxdcInfo
@@ -79,6 +84,7 @@ import WebKit
                 try Task.checkCancellation()
                 self?.window?.title = info.name
                 try await page.load(info: info)
+                await self?.configureAskAutoCloseIfNeeded()
             } catch {
                 if !Task.isCancelled { page.onFailure?(error) }
             }
@@ -99,10 +105,59 @@ import WebKit
 
     func windowWillClose(_ notification: Notification) {
         Self.instances[key] = nil
+        if let eventToken { session.macEvents.unregister(eventToken) }
+        eventToken = nil
+        autoCloseAsk = false
         startTask?.cancel()
         shareTask?.cancel()
+        askWatchTask?.cancel()
         page.stop()
         window?.contentView = nil
+    }
+
+    private func configureAskAutoCloseIfNeeded() async {
+        guard !autoCloseAsk else { return }
+        guard let message = try? await session.client.getMessage(accountId: key.accountId, messageId: key.messageId),
+            !Task.isCancelled, !message.isOutgoing, message.viewType == "Webxdc",
+            let chat = try? await session.client.getBasicChatInfo(accountId: key.accountId, chatId: message.chatId),
+            chat.chatType == "Single", !chat.isSelfTalk, !chat.isDeviceChat,
+            let sender = try? await session.client.peerContact(accountId: key.accountId, contactId: message.fromId),
+            sender.isBot
+        else { return }
+        let nativeType = await WebxdcNativeStore.shared.load(
+            accountId: key.accountId, messageId: key.messageId, file: message.file)
+        guard !Task.isCancelled, nativeType == .askV1 else { return }
+        if AskStore.shared.state(accountId: key.accountId, messageId: key.messageId) == nil {
+            await AskStore.shared.load(accountId: key.accountId, messageId: key.messageId, client: session.client)
+        }
+        guard !Task.isCancelled else { return }
+        let alreadyTerminal =
+            AskStore.shared.state(accountId: key.accountId, messageId: key.messageId)?.snapshot?.state.isTerminal == true
+        autoCloseAsk = !alreadyTerminal
+    }
+
+    private func handle(_ event: CoreEvent) {
+        guard event.contextId == key.accountId, autoCloseAsk,
+            event.kind == .unknown("WebxdcStatusUpdate") || event.kind == .msgsChanged,
+            event.msgId == nil || event.msgId == key.messageId
+        else { return }
+        askWatchTask?.cancel()
+        askWatchTask = Task { [weak self] in
+            guard let self else { return }
+            await AskStore.shared.load(accountId: key.accountId, messageId: key.messageId, client: session.client)
+            guard !Task.isCancelled, autoCloseAsk,
+                AskStore.shared.state(accountId: key.accountId, messageId: key.messageId)?.snapshot?.state.isTerminal == true
+            else { return }
+            autoCloseAsk = false
+            close()
+        }
+    }
+
+    isolated deinit {
+        if let eventToken { session.macEvents.unregister(eventToken) }
+        startTask?.cancel()
+        shareTask?.cancel()
+        askWatchTask?.cancel()
     }
 
     private func confirmOpen(_ url: URL) {

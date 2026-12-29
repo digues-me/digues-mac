@@ -69,6 +69,18 @@ final class ChatPaneView: NSView {
         guard !composer.isHiddenOrHasHiddenAncestor, !composer.editor.hasMarkedText() else { return false }
         if escape, composer.hasVoiceSession { return composer.escape() }
         let responder = window.firstResponder
+        if let responderView = responder as? NSView, AskCardView.isTextInputResponder(responderView) {
+            let modifiers = event.modifierFlags.intersection([.shift, .control, .option, .command])
+            if escape && modifiers.isEmpty {
+                if !composer.isHiddenOrHasHiddenAncestor {
+                    composer.focus()
+                } else {
+                    window.makeFirstResponder(self)
+                }
+                return true
+            }
+            return false
+        }
         guard
             responder === composer.editor || responder === self || responder === window
                 || (responder as? NSView)?.isDescendant(of: history) == true

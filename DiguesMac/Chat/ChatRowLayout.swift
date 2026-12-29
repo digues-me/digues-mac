@@ -586,6 +586,10 @@ struct ChatRowLayout {
     private var mediaInset: CGFloat = 0
     var mediaTiles: [MediaTile] = []
     var locationCard: ChatLocationCard.Style?
+    var askCard: AskCardLayout?
+    var askStatusText: String?
+    /// Native archive info to warm when a downloaded Webxdc row appears.
+    var webxdcNativeLoad: (file: String, isOneToOneBotChat: Bool)?
     /// The link preview card with its accent, the picture's box (a 54 pt thumbnail or a wide image under the text) and
     /// the page data it was laid out with, nil until that data is on disk.
     var linkCard: (rect: CGRect, accent: NSColor, image: CGRect?, preview: LinkPreview?)?
@@ -972,15 +976,24 @@ struct ChatRowLayout {
                         y = media.maxY + (kind == .media ? 3 - 8 : 0)
                     }
                 } else {
+                    let askStatus = askStatusText.map {
+                        ChatTextLayout(
+                            Self.string($0, MacTypography.chatListDate, secondary), width: max(1, width - metaWidth - 10))
+                    }
                     let lastWidth = lastReaction.map { $0.maxX - x } ?? body.lastLineEnd
                     let combined = (lastWidth ?? 0) + 10 + metaWidth
                     let inline =
-                        lastWidth != nil && combined <= captionWidth
+                        askStatus == nil && lastWidth != nil && combined <= captionWidth
                         && (lastReaction != nil || options.preview == nil && kind != .emoji)
-                    used = max(used, inline ? ceil(combined) : ceil(metaWidth))
-                    if !inline { y += meta.size.height }
+                    let footerWidth = askStatus.map { ceil($0.size.width + 10 + metaWidth) } ?? ceil(metaWidth)
+                    used = max(used, inline ? ceil(combined) : footerWidth)
+                    let rowHeight = max(meta.size.height, askStatus?.size.height ?? 0)
+                    if !inline { y += (askStatus != nil ? 4 : 0) + rowHeight }
                     let metaY =
                         if inline, let lastReaction { lastReaction.midY - meta.size.height / 2 } else { y - meta.size.height }
+                    if let askStatus {
+                        parts.append(TextPart(layout: askStatus, origin: CGPoint(x: x, y: y - askStatus.size.height)))
+                    }
                     let metaX = x + used - metaWidth
                     parts.append(TextPart(layout: meta, origin: CGPoint(x: metaX, y: metaY)))
                     if let status {

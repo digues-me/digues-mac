@@ -32,6 +32,7 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
     var onAccent: ((NSColor) -> Void)?
     var onAction: ((ChatMessage, ChatRowAction) -> Void)?
     var onReply: ((ChatMessage) -> Void)?
+    var onEscapeFocus: (() -> Void)?
     var contextMenu: ((ChatMessage, URL?, CGPoint) -> Void)?
     /// The profile's own name, for our quotes and `/me` actions.
     var selfName: () -> String? = { nil }
@@ -446,6 +447,11 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         let previews = LinkPreviewStore.isEnabled
         let calls = store.calls
         let reactors = store.reactors
+        _ = WebxdcNativeStore.shared.revision
+        let isOneToOneChat =
+            store.chat?.chatType == "Single" && store.chat?.isSelfTalk != true && store.chat?.isDeviceChat != true
+        let isPeerBot = store.peer?.isBot == true
+        let canSendWebxdc = ChatChange.canSendWebxdcUpdate(in: store.chat)
         // shortcut: a quote of our own message outside the loaded page keeps core's "Me", until quotes carry a sender id.
         let ownIds = Set(store.messages.lazy.filter { $0.sender.id == 1 }.map(\.id))
         let media = Dictionary(
@@ -460,9 +466,16 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
             var options = ChatRowOptions()
             if let message = entry.message {
                 if message.viewType == "Webxdc" {
+                    let ready = message.file != nil && (message.downloadState ?? "Done") == "Done"
                     options.webxdc = WebxdcBubble(
-                        accountId: store.accountId, messageId: message.id,
-                        isPack: StickerPackInstall.isPack(message.fileName))
+                        accountId: store.accountId,
+                        messageId: message.id,
+                        isOutgoing: message.isOutgoing,
+                        isOneToOneChat: isOneToOneChat,
+                        isPeerBot: isPeerBot,
+                        isPack: StickerPackInstall.isPack(message.fileName),
+                        ready: ready,
+                        canSend: canSendWebxdc)
                 }
                 if message.viewType == "Voice", let file = message.file {
                     options.voice = ChatBubbleVoice.Options(file: file, id: message.id, speed: player.speed)
@@ -820,6 +833,7 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         cell.locations = locations
         cell.onAction = onAction
         cell.onReply = onReply
+        cell.onEscapeFocus = onEscapeFocus
         cell.selectMessage = { [weak self] in self?.select($0, modifiers: $1) }
         cell.contextMenu = contextMenu
         cell.player = player

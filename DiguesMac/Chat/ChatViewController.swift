@@ -49,6 +49,7 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
 
     init(session: CoreSession, accountId: Int, chatId: Int, item: ChatListItem?, messageId: Int?) {
         WebxdcStore.shared.attach(client: session.client, events: session.macEvents)
+        AskStore.shared.attach(client: session.client, events: session.macEvents)
         self.session = session
         activity = MacNavigationEvents.current(session)?.activity ?? ChatActivity()
         activityChat = ChatActivity.Chat(account: accountId, id: chatId)
@@ -192,6 +193,7 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         }
         history.onAction = { [weak self] in self?.activate($0, $1) }
         history.onReply = { [weak composer] in composer?.reply($0) }
+        history.onEscapeFocus = { [weak self] in self?.returnFocusFromAskCard() }
         history.composerField = { [weak composer] in composer?.fieldInWindow }
         history.contextMenu = { [weak self] in self?.showMessageMenu(for: $0, link: $1, at: $2) }
         history.bind()
@@ -331,6 +333,7 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         case .quote(let id): history.jump(to: id)
         case .download: Task { await store.download(message) }
         case .webxdc:
+            guard !isPendingNativeAskCard(message) else { return }
             guard StickerPackInstall.isPack(message.fileName) else {
                 WebxdcWindow.open(session: session, accountId: store.accountId, message: message)
                 return
