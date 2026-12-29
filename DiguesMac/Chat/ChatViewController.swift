@@ -21,6 +21,11 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
     private var memberIds: [Int]?
     private var membersTask: Task<Void, Never>?
     private var mentionsTask: Task<Void, Never>?
+    var botContacts: [PeerContact] = []
+    var botContactsKey: String?
+    var botContactsTask: Task<Void, Never>?
+    var botConfigDiscoverTask: Task<Void, Never>?
+    var lastBotConfigDiscoverKey: String?
     private let activity: ChatActivity
     private let activityChat: ChatActivity.Chat
     private var pendingIncoming: [Int] = []
@@ -56,6 +61,7 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
     init(session: CoreSession, accountId: Int, chatId: Int, item: ChatListItem?, messageId: Int?) {
         WebxdcStore.shared.attach(client: session.client, events: session.macEvents)
         AskStore.shared.attach(client: session.client, events: session.macEvents)
+        BotConfigStore.shared.attach(client: session.client, events: session.macEvents)
         self.session = session
         activity = MacNavigationEvents.current(session)?.activity ?? ChatActivity()
         activityChat = ChatActivity.Chat(account: accountId, id: chatId)
@@ -99,6 +105,8 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         membersTask?.cancel()
         mentionsTask?.cancel()
         stickerLookup?.cancel()
+        botContactsTask?.cancel()
+        botConfigDiscoverTask?.cancel()
         memberIds = nil
     }
 
@@ -261,6 +269,7 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
             if shown { composer.focus() }
         }
         header.onFind = { [weak self] in self?.findInChat() }
+        header.onBotConfig = { [weak self] in self?.openBotConfigSheet() }
         pinnedBar.onJump = { [weak history] in history?.jump(to: $0) }
         pinnedBar.onUnpin = { [store] message in Task { await store.setPinned(message, false) } }
         search.onQuery = { [weak history] in history?.highlight($0, selection: $1) }
@@ -337,6 +346,7 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         refreshMentions()
         applyPresenceHeader()
         syncPresenceChannels()
+        updateBotConfigAndCommands()
         pinnedBar.show(store.pinned)
     }
 
@@ -346,6 +356,7 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         case .react(let emoji): react(to: message, with: emoji)
         case .quote(let id): history.jump(to: id)
         case .download: Task { await store.download(message) }
+        case .botConfig: openBotConfigSheet(messageId: message.id)
         case .webxdc:
             guard !isPendingNativeAskCard(message) else { return }
             guard StickerPackInstall.isPack(message.fileName) else {
@@ -635,6 +646,8 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         mentionsTask?.cancel()
         stickerLookup?.cancel()
         for task in incomingChecks.values { task.cancel() }
+        botContactsTask?.cancel()
+        botConfigDiscoverTask?.cancel()
         if let eventToken { session.macEvents.unregister(eventToken) }
         loop?.cancel()
         presenceLoop?.cancel()

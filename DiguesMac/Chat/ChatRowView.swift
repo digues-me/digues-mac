@@ -10,6 +10,7 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
     weak var locations: ChatLocations?
     private var locationCard: ChatLocationCard?
     private var askCard: AskCardView?
+    private var botConfigCard: BotConfigCardView?
     var onEscapeFocus: (() -> Void)?
     weak var player: ChatVoicePlayer?
     var onAction: ((ChatMessage, ChatRowAction) -> Void)?
@@ -94,8 +95,16 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
                     if let nativeLoad {
                         let nativeType = await WebxdcNativeStore.shared.load(
                             accountId: key.accountId, messageId: key.messageId, file: nativeLoad.file)
-                        if nativeLoad.isOneToOneBotChat, nativeType == .askV1 {
-                            await AskStore.shared.load(accountId: key.accountId, messageId: key.messageId)
+                        if nativeLoad.isOneToOneBotChat {
+                            switch nativeType {
+                            case .askV1:
+                                await AskStore.shared.load(accountId: key.accountId, messageId: key.messageId)
+                            case .botConfigV1:
+                                await BotConfigStore.shared.load(
+                                    accountId: key.accountId, chatId: nativeLoad.chatId, messageId: key.messageId)
+                            default:
+                                break
+                            }
                         }
                     }
                 }
@@ -161,6 +170,15 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
             askCard?.teardown()
             askCard?.removeFromSuperview()
             askCard = nil
+        }
+        if let style = row.botConfigCard, let message = row.entry.message {
+            let card = botConfigCard ?? BotConfigCardView()
+            if botConfigCard == nil { botConfigCard = card; addSubview(card) }
+            card.show(style)
+            card.onOpen = { [weak self] in self?.onAction?(message, .botConfig) }
+        } else {
+            botConfigCard?.removeFromSuperview()
+            botConfigCard = nil
         }
         window?.invalidateCursorRects(for: self)
         loadPictures(row.mediaTiles.filter { $0.message.id != row.lottieTile?.message.id })
@@ -377,6 +395,7 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
                 role = row.mediaTiles.isEmpty ? .button : .image
                 label = mediaLabel
             case .webxdc: role = .button; label = row.webxdcButton ?? String(localized: "Start")
+            case .botConfig: role = .button; label = String(localized: "Open settings")
             case .location:
                 role = .button
                 label = message.isLiveLocationStart ? String(localized: "Live Location") : String(localized: "Location")
@@ -445,6 +464,10 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
         if let row, let rect = row.askCard?.rect {
             let origin = row.origin(in: bounds.width)
             askCard?.frame = rect.offsetBy(dx: origin.x, dy: origin.y)
+        }
+        if let row, let rect = row.botConfigCard?.rect {
+            let origin = row.origin(in: bounds.width)
+            botConfigCard?.frame = rect.offsetBy(dx: origin.x, dy: origin.y)
         }
         if let row, let rect = row.lottieTile?.rect ?? row.packCover?.rect, let sticker {
             let origin = row.origin(in: bounds.width)

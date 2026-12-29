@@ -5,7 +5,7 @@ import ImageIO
 @MainActor
 final class ChatAutocompleteView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     enum Content: Equatable {
-        case suggestions(MentionRoster.Query, [ComposerSuggestion])
+        case suggestions(MentionRoster.Query?, [ComposerSuggestion])
         case inline(InlineQuery)
         case emoji(NSRange, [String])
         /// The user's stickers tagged with the emoji that is the whole text.
@@ -14,12 +14,23 @@ final class ChatAutocompleteView: NSView, NSTableViewDataSource, NSTableViewDele
         private static var emojiToken: Regex<(Substring, Substring, Substring)> { /(?:^|\s)(:([\p{L}]{2,}))$/ }
 
         static func forInput(
-            _ text: String, selection: NSRange, roster: MentionRoster, allowsSearch: Bool, stickers: [Sticker] = [],
+            _ text: String, selection: NSRange, roster: MentionRoster, allowsSearch: Bool,
+            botCommands: [BotCommand] = [], stickers: [Sticker] = [],
             rank: ([ComposerSuggestion]) -> [ComposerSuggestion] = { $0 }
         ) -> Self? {
             guard selection.length == 0 else { return nil }
             if allowsSearch, let query = InlineQuery.parse(text) { return .inline(query) }
             if allowsSearch, !stickers.isEmpty { return .stickers(stickers) }
+            if allowsSearch, !botCommands.isEmpty {
+                let commandOptions = BotCommands.optionSuggestions(for: text, in: botCommands)
+                if !commandOptions.isEmpty {
+                    return .suggestions(nil, commandOptions.map(ComposerSuggestion.commandOption))
+                }
+                let commands = BotCommands.suggestions(for: text, in: botCommands)
+                if !commands.isEmpty {
+                    return .suggestions(nil, commands.map(ComposerSuggestion.command))
+                }
+            }
             if let caret = Range(selection, in: text)?.lowerBound,
                 caret == text.endIndex || !text[caret].isLetter,
                 let token = text[..<caret].firstMatch(of: emojiToken)
@@ -34,7 +45,7 @@ final class ChatAutocompleteView: NSView, NSTableViewDataSource, NSTableViewDele
         }
     }
 
-    var onSuggestion: ((MentionRoster.Query, ComposerSuggestion) -> Void)?
+    var onSuggestion: ((MentionRoster.Query?, ComposerSuggestion) -> Void)?
     var onEmoji: ((NSRange, String) -> Void)?
     var onResult: ((InlineQuery, InlineResult) -> Void)?
     var onSticker: ((Sticker) -> Void)?

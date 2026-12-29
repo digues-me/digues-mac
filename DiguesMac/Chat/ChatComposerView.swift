@@ -52,6 +52,11 @@ final class ChatComposerView: NSView, NSTextViewDelegate, NSPopoverDelegate {
     var hasVoiceSession: Bool { voice.phase != .idle || dictation.isActive }
     let autocomplete = ChatAutocompleteView()
     var mentions = MentionRoster() { didSet { updateAutocomplete() } }
+    var botCommands: [BotCommand] = [] {
+        didSet {
+            if botCommands != oldValue { updateAutocomplete() }
+        }
+    }
     let editor = ChatEditor(usingTextLayoutManager: false)
     private let scroll = OverlayScrollView()
     private let accessory = NSTextField(labelWithString: "")
@@ -123,21 +128,41 @@ final class ChatComposerView: NSView, NSTextViewDelegate, NSPopoverDelegate {
         editor.setAccessibilityLabel(String(localized: "Write a message…"))
         autocomplete.onResize = { [weak self] in self?.onResize?() }
         autocomplete.onSuggestion = { [weak self] query, item in
-            guard let self, editor.isEditable, !editor.hasMarkedText(),
-                MentionRoster.query(in: editor.string, caret: editor.selectedRange().location) == query
-            else { return }
-            let token: String
+            guard let self, editor.isEditable, !editor.hasMarkedText() else { return }
             switch item {
-            case .search(let kind): token = kind.rawValue
-            case .member(let member): token = member.token
-            // shortcut: the Mac composer doesn't offer bot commands yet, add them when the Mac gets `/`.
-            case .command, .commandOption: return
+            case .search(let kind):
+                guard let query, MentionRoster.query(in: editor.string, caret: editor.selectedRange().location) == query else {
+                    return
+                }
+                var range = query.range
+                let text = editor.string as NSString
+                if NSMaxRange(range) < text.length, text.character(at: NSMaxRange(range)) == 0x20 { range.length += 1 }
+                focus()
+                editor.insertText("@\(kind.rawValue) ", replacementRange: range)
+            case .member(let member):
+                guard let query, MentionRoster.query(in: editor.string, caret: editor.selectedRange().location) == query else {
+                    return
+                }
+                var range = query.range
+                let text = editor.string as NSString
+                if NSMaxRange(range) < text.length, text.character(at: NSMaxRange(range)) == 0x20 { range.length += 1 }
+                focus()
+                editor.insertText("@\(member.token) ", replacementRange: range)
+            case .command(let command):
+                let fullRange = NSRange(location: 0, length: (editor.string as NSString).length)
+                focus()
+                if !command.options.isEmpty || command.args != nil {
+                    editor.insertText("/\(command.name) ", replacementRange: fullRange)
+                } else {
+                    editor.insertText("/\(command.name)", replacementRange: fullRange)
+                    sendText()
+                }
+            case .commandOption(let option):
+                let fullRange = NSRange(location: 0, length: (editor.string as NSString).length)
+                focus()
+                editor.insertText("/\(option.command.name) \(option.value)", replacementRange: fullRange)
+                sendText()
             }
-            var range = query.range
-            let text = editor.string as NSString
-            if NSMaxRange(range) < text.length, text.character(at: NSMaxRange(range)) == 0x20 { range.length += 1 }
-            focus()
-            editor.insertText("@\(token) ", replacementRange: range)
         }
         autocomplete.onEmoji = { [weak self] range, emoji in
             guard let self, editor.isEditable, !editor.hasMarkedText(),
@@ -549,6 +574,7 @@ final class ChatComposerView: NSView, NSTextViewDelegate, NSPopoverDelegate {
         autocomplete.update(
             .forInput(
                 editor.string, selection: editor.selectedRange(), roster: mentions, allowsSearch: allowsSearch,
+                botCommands: allowsSearch ? botCommands : [],
                 stickers: allowsSearch ? StickerLibrary.shared.stickers(matching: editor.string) : [],
                 rank: { [store, mentions] items in
                     MentionUsage.rank(

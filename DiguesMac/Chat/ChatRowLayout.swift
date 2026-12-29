@@ -502,8 +502,8 @@ struct ChatRowStyle {
 }
 
 enum ChatRowAction {
-    case url(URL), reveal, quote(Int), react(String?), media, voice, voiceSpeed, transcribe, download, webxdc, location, call,
-        senderProfile, liveStatusSettings
+    case url(URL), reveal, quote(Int), react(String?), media, voice, voiceSpeed, transcribe, download, webxdc, botConfig,
+        location, call, senderProfile, liveStatusSettings
 }
 
 struct ChatRowOptions: Equatable {
@@ -589,8 +589,9 @@ struct ChatRowLayout {
     var locationCard: ChatLocationCard.Style?
     var askCard: AskCardLayout?
     var askStatusText: String?
+    var botConfigCard: BotConfigCardView.Style?
     /// Native archive info to warm when a downloaded Webxdc row appears.
-    var webxdcNativeLoad: (file: String, isOneToOneBotChat: Bool)?
+    var webxdcNativeLoad: (chatId: Int, file: String, isOneToOneBotChat: Bool)?
     /// The link preview card with its accent, the picture's box (a 54 pt thumbnail or a wide image under the text) and
     /// the page data it was laid out with, nil until that data is on disk.
     var linkCard: (rect: CGRect, accent: NSColor, image: CGRect?, preview: LinkPreview?)?

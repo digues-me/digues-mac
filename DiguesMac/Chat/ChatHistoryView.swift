@@ -132,7 +132,9 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
 
     func prepareWallpaper() async {
         async let prepared: Void = wallpaper.prepareForDisplay()
+        async let nativeCards: Void = prepareNativeBotConfigCards()
         await prepareUnreadBoundary()
+        await nativeCards
         await prepared
     }
 
@@ -159,6 +161,31 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
             }
         }
         return ids
+    }
+
+    /// Warms `WebxdcNativeStore`, `AskStore` and `BotConfigStore` for incoming WebXDC messages in 1:1 bot chats before the first frame.
+    private func prepareNativeBotConfigCards() async {
+        guard store.chat?.chatType == "Single", store.chat?.isSelfTalk != true, store.chat?.isDeviceChat != true,
+            store.peer?.isBot == true
+        else { return }
+        let candidates = store.messages.filter {
+            !$0.isOutgoing && $0.viewType == "Webxdc" && ($0.downloadState ?? "Done") == "Done" && $0.file != nil
+                && !StickerPackInstall.isPack($0.fileName)
+        }
+        for message in candidates.suffix(12) {
+            guard !Task.isCancelled else { return }
+            let resolved = await WebxdcNativeStore.shared.load(
+                accountId: store.accountId, messageId: message.id, file: message.file)
+            switch resolved {
+            case .askV1:
+                await AskStore.shared.load(accountId: store.accountId, messageId: message.id)
+            case .botConfigV1:
+                await BotConfigStore.shared.load(
+                    accountId: store.accountId, chatId: store.chatId, messageId: message.id)
+            default:
+                break
+            }
+        }
     }
 
     /// A large unread backlog can start before the preloaded page. Find its boundary before the pane is presented.
@@ -497,6 +524,21 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
             store.chat?.chatType == "Single" && store.chat?.isSelfTalk != true && store.chat?.isDeviceChat != true
         let isPeerBot = store.peer?.isBot == true
         let canSendWebxdc = ChatChange.canSendWebxdcUpdate(in: store.chat)
+        let botAvatarRev =
+            isOneToOneChat && isPeerBot
+            ? BotAvatarStore.shared.avatar(accountId: store.accountId, chatId: store.chatId)?.rev : nil
+        let botIdentity: BotConfigCardView.BotIdentity? =
+            isOneToOneChat && isPeerBot
+            ? BotConfigCardView.BotIdentity(
+                accountId: store.accountId,
+                chatId: store.chatId,
+                id: store.chat?.id ?? store.chatId,
+                name: store.chat?.name ?? store.peer?.displayName ?? "",
+                coreColor: store.chat?.color ?? store.peer?.color,
+                profileImage: store.chat?.profileImage ?? store.peer?.profileImage,
+                avatarRev: botAvatarRev
+            )
+            : nil
         // shortcut: a quote of our own message outside the loaded page keeps core's "Me", until quotes carry a sender id.
         let ownIds = Set(store.messages.lazy.filter { $0.sender.id == 1 }.map(\.id))
         let media = Dictionary(
@@ -511,6 +553,7 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
             var options = ChatRowOptions()
             if let message = entry.message {
                 if message.viewType == "Webxdc" {
+                    let isPack = StickerPackInstall.isPack(message.fileName)
                     let ready = message.file != nil && (message.downloadState ?? "Done") == "Done"
                     options.webxdc = WebxdcBubble(
                         accountId: store.accountId,
@@ -518,9 +561,10 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
                         isOutgoing: message.isOutgoing,
                         isOneToOneChat: isOneToOneChat,
                         isPeerBot: isPeerBot,
-                        isPack: StickerPackInstall.isPack(message.fileName),
+                        isPack: isPack,
                         ready: ready,
-                        canSend: canSendWebxdc)
+                        canSend: canSendWebxdc,
+                        botIdentity: isPack || message.isOutgoing ? nil : botIdentity)
                 }
                 if message.viewType == "Voice", let file = message.file {
                     options.voice = ChatBubbleVoice.Options(file: file, id: message.id, speed: player.speed)
