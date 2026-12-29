@@ -57,7 +57,6 @@ final class ChatFolderTabBar: NSView {
             let pillView = FolderPillView()
             pillView.colors = colors
             pillView.onPress = { [weak self] id in self?.onSelect?(id) }
-            pillView.onArrow = { [weak self] delta in self?.moveSelection(delta: delta) }
             pillView.menuProvider = { [weak self] id in self?.menuFor?(id) }
             documentView.addSubview(pillView)
             pillViews.append(pillView)
@@ -72,16 +71,6 @@ final class ChatFolderTabBar: NSView {
         layoutPills()
         if selectionChanged {
             scrollSelectedIntoView()
-        }
-    }
-
-    private func moveSelection(delta: Int) {
-        guard !pills.isEmpty else { return }
-        let current = pills.firstIndex { $0.id == selected } ?? 0
-        let next = (current + delta + pills.count) % pills.count
-        onSelect?(pills[next].id)
-        if pillViews.indices.contains(next) {
-            window?.makeFirstResponder(pillViews[next])
         }
     }
 
@@ -137,13 +126,10 @@ private final class FolderPillView: NSView {
         }
     }
     var onPress: ((ChatFolderTabId) -> Void)?
-    var onArrow: ((Int) -> Void)?
     var menuProvider: ((ChatFolderTabId) -> NSMenu?)?
 
     override var isFlipped: Bool { true }
     override var wantsUpdateLayer: Bool { true }
-    override var acceptsFirstResponder: Bool { true }
-    override var focusRingMaskBounds: NSRect { bounds }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -281,23 +267,6 @@ private final class FolderPillView: NSView {
     override func menu(for event: NSEvent) -> NSMenu? {
         guard let pill else { return nil }
         return menuProvider?(pill.id)
-    }
-
-    override func keyDown(with event: NSEvent) {
-        switch event.keyCode {
-        case 123:  // Left arrow
-            onArrow?(-1)
-        case 124:  // Right arrow
-            onArrow?(1)
-        case 49, 36, 76:  // Space / Return / Enter
-            if let pill { onPress?(pill.id) }
-        default:
-            super.keyDown(with: event)
-        }
-    }
-
-    override func drawFocusRingMask() {
-        NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2).fill()
     }
 
     override func accessibilityLabel() -> String? {
