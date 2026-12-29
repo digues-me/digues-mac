@@ -77,8 +77,11 @@ extension ChatViewController {
             Task { await store.setPinned(message, !pinned) }
         }
         if let file = message.file, message.downloadState ?? "Done" == "Done" {
-            // A pack's bubble opens its preview; its own gallery app stays reachable here.
-            if message.viewType == "Webxdc", StickerPackInstall.isPack(message.fileName) {
+            // A pack or native Ask card opens natively; its webxdc app stays reachable here.
+            let isNativeAskCard =
+                !message.isOutgoing && store.isOneToOneBotChat
+                && WebxdcNativeStore.shared.nativeType(accountId: store.accountId, messageId: message.id) == .askV1
+            if message.viewType == "Webxdc", StickerPackInstall.isPack(message.fileName) || isNativeAskCard {
                 add(String(localized: "Open as App"), "app") { [weak self] in
                     guard let self else { return }
                     WebxdcWindow.open(session: session, accountId: store.accountId, message: message)

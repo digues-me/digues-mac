@@ -3,6 +3,12 @@ import Chatmail
 import ImageIO
 
 struct WebxdcBubble: Equatable {
+    enum NativeCard: Equatable {
+        case ask(AskReducedState)
+        case botConfig(BotConfigReducedState)
+        case silent(WebxdcNativeType)
+    }
+
     let key: WebxdcStore.Key
     let info: WebxdcInfo?
     let icon: CGImage?
@@ -12,16 +18,78 @@ struct WebxdcBubble: Equatable {
     let pack: StickerPackInstall.State?
     /// The pack's animated cover is parsed and cached, so it plays where the icon would be.
     let hasCover: Bool
+    let nativeType: WebxdcNativeType?
+    let nativeCard: NativeCard?
+    let askDraft: AskDraft?
+    let askError: String?
+    let canSend: Bool
+    let isOneToOneBotChat: Bool
 
-    @MainActor init(accountId: Int, messageId: Int, isPack: Bool = false) {
+    nonisolated static func nativeTrustContext(
+        isOutgoing: Bool, isOneToOneChat: Bool, isPeerBot: Bool
+    ) -> WebxdcNativeTrust.Context {
+        WebxdcNativeTrust.Context(isOutgoing: isOutgoing, isOneToOneChat: isOneToOneChat, isPeerBot: isPeerBot)
+    }
+
+    @MainActor init(
+        accountId: Int,
+        messageId: Int,
+        isOutgoing: Bool = false,
+        isOneToOneChat: Bool = false,
+        isPeerBot: Bool = false,
+        isPack: Bool = false,
+        ready: Bool = true,
+        canSend: Bool = true,
+        askStore: AskStore = .shared
+    ) {
         key = WebxdcStore.Key(accountId: accountId, messageId: messageId)
         info = WebxdcStore.shared.info(accountId: accountId, messageId: messageId)
         icon = WebxdcStore.shared.icon(accountId: accountId, messageId: messageId)
         self.isPack = isPack
+        self.canSend = canSend
+        self.isOneToOneBotChat = isOneToOneChat && isPeerBot
         pack = isPack ? StickerPackInstall.shared.state(accountId: accountId, messageId: messageId) : nil
         hasCover =
             pack?.pack?.cover != nil
             && LottieSticker.cached(StickerPackInstall.coverKey(accountId: accountId, messageId: messageId)) != nil
+        nativeType = WebxdcNativeStore.shared.nativeType(accountId: accountId, messageId: messageId)
+
+        let trust = Self.nativeTrustContext(
+            isOutgoing: isOutgoing, isOneToOneChat: isOneToOneChat, isPeerBot: isPeerBot)
+        if !isPack, ready, let type = nativeType, WebxdcNativeTrust.allows(type, in: trust) {
+            switch type {
+            case .askV1:
+                if let reduced = askStore.state(accountId: accountId, messageId: messageId),
+                    let snapshot = reduced.snapshot
+                {
+                    nativeCard = .ask(reduced)
+                    askDraft = askStore.draft(accountId: accountId, messageId: messageId, seq: snapshot.seq)
+                    askError = askStore.errorMessage(accountId: accountId, messageId: messageId)
+                } else {
+                    nativeCard = nil
+                    askDraft = nil
+                    askError = nil
+                }
+            case .botConfigV1:
+                if let reduced = BotConfigStore.shared.state(accountId: accountId, messageId: messageId),
+                    reduced.snapshot != nil
+                {
+                    nativeCard = .botConfig(reduced)
+                } else {
+                    nativeCard = .silent(type)
+                }
+                askDraft = nil
+                askError = nil
+            case .presenceV1, .botAvatarV1:
+                nativeCard = .silent(type)
+                askDraft = nil
+                askError = nil
+            }
+        } else {
+            nativeCard = nil
+            askDraft = nil
+            askError = nil
+        }
     }
 
     static func fallbackTitle(_ message: ChatMessage) -> String {
@@ -35,11 +103,34 @@ extension ChatRowLayout {
         _ app: WebxdcBubble?, message: ChatMessage, at origin: CGPoint, width: CGFloat,
         style: ChatRowStyle, ready: Bool
     ) -> CGRect {
+        if let app, case .ask(let state) = app.nativeCard, let snapshot = state.snapshot,
+            let measured = AskCardView.measure(
+                accountId: app.key.accountId,
+                messageId: app.key.messageId,
+                state: state,
+                draft: app.askDraft ?? AskDraft(seq: snapshot.seq),
+                errorText: app.askError,
+                canSend: app.canSend,
+                isOutgoing: isOutgoing,
+                at: origin,
+                maxWidth: width,
+                style: style
+            )
+        {
+            webxdcKey = app.key
+            askCard = measured
+            askStatusText = measured.statusText
+            return measured.rect
+        }
+
         let width = min(width, 232)
         let side = min(44, width)
         let icon = CGRect(origin: origin, size: CGSize(width: side, height: side))
         let isPack = app?.isPack == true
         webxdcKey = ready ? app?.key : nil
+        if ready, !isPack, let file = message.file {
+            webxdcNativeLoad = (file, !message.isOutgoing && app?.isOneToOneBotChat == true)
+        }
         if isPack, ready, let file = message.file { stickerPackFile = (message.chatId, file) }
         if isPack, app?.hasCover == true, let key = app?.key {
             packCover = (icon, StickerPackInstall.coverKey(accountId: key.accountId, messageId: key.messageId))
@@ -62,10 +153,20 @@ extension ChatRowLayout {
         let left = icon.maxX + 10
         let labelWidth = max(1, width - side - 10)
         let title = line(name, MacTypography.header, ink, labelWidth)
-        let summaryText =
-            isPack
-            ? app?.pack?.pack.map { String(localized: "\($0.stickers.count) Stickers") } ?? String(localized: "Sticker Pack")
-            : app?.info?.summary.flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "App")
+        let summaryText: String
+        if isPack {
+            summaryText =
+                app?.pack?.pack.map { String(localized: "\($0.stickers.count) Stickers") }
+                ?? String(localized: "Sticker Pack")
+        } else if app?.nativeType == .presenceV1 {
+            summaryText = String(localized: "Live status channel")
+        } else if app?.nativeType == .botAvatarV1 {
+            summaryText = String(localized: "Animated avatar")
+        } else if app?.nativeType == .botConfigV1 {
+            summaryText = String(localized: "Settings")
+        } else {
+            summaryText = app?.info?.summary.flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "App")
+        }
         let summary = line(summaryText, MacTypography.body, detail, labelWidth)
         let top = floor(icon.midY - (title.size.height + 2 + summary.size.height) / 2)
         parts.append(.init(layout: title, origin: CGPoint(x: left, y: top)))

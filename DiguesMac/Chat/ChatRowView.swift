@@ -9,6 +9,8 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
     private var reactorViews: [AvatarView] = []
     weak var locations: ChatLocations?
     private var locationCard: ChatLocationCard?
+    private var askCard: AskCardView?
+    var onEscapeFocus: (() -> Void)?
     weak var player: ChatVoicePlayer?
     var onAction: ((ChatMessage, ChatRowAction) -> Void)?
     var onServiceAction: ((ChatRowAction) -> Void)?
@@ -81,12 +83,20 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
             webxdcKey = row.webxdcKey
             if let key = webxdcKey {
                 let pack = row.stickerPackFile
+                let nativeLoad = row.webxdcNativeLoad
                 Task {
                     await WebxdcStore.shared.load(accountId: key.accountId, messageId: key.messageId)
                     if let pack {
                         await StickerPackInstall.shared.load(
                             accountId: key.accountId, chatId: pack.chatId, messageId: key.messageId, file: pack.file,
                             library: .shared)
+                    }
+                    if let nativeLoad {
+                        let nativeType = await WebxdcNativeStore.shared.load(
+                            accountId: key.accountId, messageId: key.messageId, file: nativeLoad.file)
+                        if nativeLoad.isOneToOneBotChat, nativeType == .askV1 {
+                            await AskStore.shared.load(accountId: key.accountId, messageId: key.messageId)
+                        }
                     }
                 }
             }
@@ -138,6 +148,19 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
         } else {
             locationCard?.removeFromSuperview()
             locationCard = nil
+        }
+        if let askLayout = row.askCard {
+            let card = askCard ?? AskCardView()
+            if askCard == nil {
+                askCard = card
+                addSubview(card)
+            }
+            card.onEscapeFocus = onEscapeFocus
+            card.configure(askLayout)
+        } else {
+            askCard?.teardown()
+            askCard?.removeFromSuperview()
+            askCard = nil
         }
         window?.invalidateCursorRects(for: self)
         loadPictures(row.mediaTiles.filter { $0.message.id != row.lottieTile?.message.id })
@@ -391,11 +414,13 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
                         view: self, box: box, role: isLink ? .link : .button, label: label, action: action, message: message))
             }
         }
-        setAccessibilityRole(controls.isEmpty ? .staticText : .group)
+        var children: [Any] = controls
+        if let askCard { children.append(askCard) }
+        setAccessibilityRole(children.isEmpty ? .staticText : .group)
         var content = !row.mediaTiles.isEmpty || row.voiceRect != nil ? mediaLabel(for: message) + ", " + summary : summary
         if row.failedMarker != nil { content += ", " + MessageDeliveryStatus.failed.label }
         setAccessibilityLabel(content)
-        setAccessibilityChildren(controls)
+        setAccessibilityChildren(children)
     }
 
     func playbackChanged() {
@@ -416,6 +441,10 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
         if let row, let rect = row.locationCard?.rect {
             let origin = row.origin(in: bounds.width)
             locationCard?.frame = rect.offsetBy(dx: origin.x, dy: origin.y)
+        }
+        if let row, let rect = row.askCard?.rect {
+            let origin = row.origin(in: bounds.width)
+            askCard?.frame = rect.offsetBy(dx: origin.x, dy: origin.y)
         }
         if let row, let rect = row.lottieTile?.rect ?? row.packCover?.rect, let sticker {
             let origin = row.origin(in: bounds.width)
@@ -827,6 +856,7 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
     @objc private func replyOnDoubleClick(_ gesture: NSClickGestureRecognizer) {
         let point = gesture.location(in: self)
         guard !selectionMode, !handledSelectionClick, let row, let message = row.entry.message, message.id > 0,
+            askCard?.frame.contains(point) != true,
             bodyBoundary(at: point, clamped: false) == nil,
             CGRect(origin: row.origin(in: bounds.width), size: row.size).contains(point), action(at: point) == nil
         else { return }
@@ -1058,6 +1088,7 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
         quoteTask?.cancel()
         pictureTask?.cancel()
         inlineTask?.cancel()
+        askCard?.teardown()
         for movie in movies.values { movie.stop() }
     }
 
