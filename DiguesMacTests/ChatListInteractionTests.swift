@@ -104,7 +104,7 @@ struct ChatListInteractionTests {
         }
     }
 
-    @Test func archiveCanBeCollapsedAndPulledBackInAShortList() async throws {
+    @Test func archiveCanBeCollapsedAndHiddenWithoutOverscrollAndOpenedFromHeader() async throws {
         try await withList { list, table, _ in
             @MainActor func archiveMenu() -> NSMenu {
                 let menu = NSMenu()
@@ -120,12 +120,9 @@ struct ChatListInteractionTests {
             #expect(table.view(atColumn: 0, row: 0, makeIfNecessary: true) is ArchiveLinkCellView)
             try choose(String(localized: "Hide from Chat List"), from: archiveMenu())
             #expect(table.numberOfRows == count - 1)
-            let clip = try #require(table.enclosingScrollView?.contentView)
-            clip.setBoundsOrigin(NSPoint(x: 0, y: -70))
-            #expect(table.numberOfRows == count)
-            #expect(table.view(atColumn: 0, row: 0, makeIfNecessary: true) is ArchiveRowCellView)
-            clip.setBoundsOrigin(NSPoint(x: 0, y: 70))
-            #expect(table.numberOfRows == count - 1)
+            list.openArchivedChats()
+            #expect(list.isShowingArchived)
+            #expect(table.numberOfRows == 1)
         }
     }
 

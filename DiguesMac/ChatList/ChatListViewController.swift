@@ -70,7 +70,6 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
             guard oldValue != mode else { return }
             reveal.close(animated: false)
             keyboardHighlight = nil
-            archiveRevealed = false
         }
     }
     private var keyboardHighlight: String? {
@@ -84,8 +83,6 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
             }
         }
     }
-    private var archiveRevealed = false
-    private var updatingArchive = false
     var onExpand: (() -> Void)?
     var isCompact = false {
         didSet {
@@ -166,6 +163,7 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
 
     // Context menu state
     private let rowMenu = NSMenu()
+    private let archiveButtonMenu = NSMenu()
     private var contextMenuItem: ChatListItem?
 
     init(session: CoreSession, accountId: Int, folders: ChatFolderStore, defaults: UserDefaults = .standard) {
@@ -339,6 +337,8 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
         archiveButton.toolTip = String(localized: "Archived Chats")
         archiveButton.target = self
         archiveButton.action = #selector(openArchivedChats)
+        archiveButtonMenu.delegate = self
+        archiveButton.menu = archiveButtonMenu
         archiveButton.isHidden = true
 
         backButton.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: String(localized: "Back"))
@@ -391,9 +391,6 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
         scrollView.hasVerticalScroller = true
         scrollView.drawsBackground = false
         scrollView.verticalScrollElasticity = .allowed
-        scrollView.contentView.postsBoundsChangedNotifications = true
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(archiveScrolled), name: NSView.boundsDidChangeNotification, object: scrollView.contentView)
         scrollView.automaticallyAdjustsContentInsets = false
         scrollView.contentInsets.bottom = SidebarTabBar.reservedHeight
     }
@@ -635,7 +632,7 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
             return folders.filteredRows(from: store.rows, archivedChats: store.archivedChats, for: folderTab)
         }
         let all = store.rows
-        if archiveMode == .hidden, !archiveRevealed, case .archive? = all.first { return Array(all.dropFirst()) }
+        if archiveMode == .hidden, case .archive? = all.first { return Array(all.dropFirst()) }
         return all
     }
 
@@ -823,33 +820,9 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
         }
     }
 
-    @objc private func archiveScrolled() {
-        guard mode == .main, folderTab == .allChats, archiveMode == .hidden, !updatingArchive,
-            case .archive? = store.rows.first
-        else { return }
-        let clip = scrollView.contentView
-        let y = clip.bounds.minY
-        let height = MacMetrics.chatListRowHeight
-        guard archiveRevealed ? y >= height : y < -60 else { return }
-        updatingArchive = true
-        defer { updatingArchive = false }
-        archiveRevealed.toggle()
-        rows = mainRows
-        reveal.close(animated: false)
-        tableView.reloadData()
-        restoreSelection(notify: false)
-        updateEmptyState()
-        // Once the archive scrolls offscreen, keep the same chat at the top after taking its row out.
-        var bounds = clip.bounds
-        bounds.origin.y = archiveRevealed ? 0 : y - height
-        clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
-        scrollView.reflectScrolledClipView(clip)
-    }
-
     private func setArchiveMode(_ new: ArchiveMode) {
         guard mode == .main, case .archive? = store.rows.first else { return }
         archiveMode = new
-        archiveRevealed = false
         reveal.close(animated: false)
         keyboardHighlight = nil
         rows = mainRows
@@ -1623,6 +1596,19 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
     // MARK: Context Menu
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu === archiveButtonMenu {
+            menu.removeAllItems()
+            menu.autoenablesItems = false
+            addMenuItem(
+                to: menu, title: String(localized: "Open Archived Chats"), symbol: "archivebox",
+                action: #selector(contextOpenArchive))
+            menu.addItem(.separator())
+            addMenuItem(
+                to: menu,
+                title: archiveMode == .hidden ? String(localized: "Pin in Chat List") : String(localized: "Hide from Chat List"),
+                symbol: archiveMode.visibilitySymbol, action: #selector(contextToggleArchiveHidden))
+            return
+        }
         let row = tableView.clickedRow >= 0 ? tableView.clickedRow : tableView.selectedRow
         populateRowMenu(menu, at: row)
     }
