@@ -3,6 +3,10 @@ import Chatmail
 import ImageIO
 
 struct WebxdcBubble: Equatable {
+    enum NativeCard: Equatable {
+        case botConfig(BotConfigReducedState)
+    }
+
     let key: WebxdcStore.Key
     let info: WebxdcInfo?
     let icon: CGImage?
@@ -12,8 +16,14 @@ struct WebxdcBubble: Equatable {
     let pack: StickerPackInstall.State?
     /// The pack's animated cover is parsed and cached, so it plays where the icon would be.
     let hasCover: Bool
+    let nativeType: WebxdcNativeType?
+    let nativeCard: NativeCard?
+    let botIdentity: BotConfigCardView.BotIdentity?
 
-    @MainActor init(accountId: Int, messageId: Int, isPack: Bool = false) {
+    @MainActor init(
+        accountId: Int, messageId: Int, isPack: Bool = false,
+        trust: WebxdcNativeTrust.Context? = nil, botIdentity: BotConfigCardView.BotIdentity? = nil
+    ) {
         key = WebxdcStore.Key(accountId: accountId, messageId: messageId)
         info = WebxdcStore.shared.info(accountId: accountId, messageId: messageId)
         icon = WebxdcStore.shared.icon(accountId: accountId, messageId: messageId)
@@ -22,6 +32,17 @@ struct WebxdcBubble: Equatable {
         hasCover =
             pack?.pack?.cover != nil
             && LottieSticker.cached(StickerPackInstall.coverKey(accountId: accountId, messageId: messageId)) != nil
+        self.botIdentity = botIdentity
+        let resolvedType = WebxdcNativeStore.shared.nativeType(accountId: accountId, messageId: messageId)
+        nativeType = resolvedType
+        if let trust, resolvedType == .botConfigV1, WebxdcNativeTrust.allows(.botConfigV1, in: trust),
+            let reduced = BotConfigStore.shared.state(accountId: accountId, messageId: messageId),
+            reduced.snapshot != nil
+        {
+            nativeCard = .botConfig(reduced)
+        } else {
+            nativeCard = nil
+        }
     }
 
     static func fallbackTitle(_ message: ChatMessage) -> String {
@@ -35,11 +56,32 @@ extension ChatRowLayout {
         _ app: WebxdcBubble?, message: ChatMessage, at origin: CGPoint, width: CGFloat,
         style: ChatRowStyle, ready: Bool
     ) -> CGRect {
+        let isPack = app?.isPack == true
+        webxdcKey = ready ? app?.key : nil
+        if ready, !isPack, let file = message.file {
+            nativeWebxdc = (message.chatId, file, app?.botIdentity != nil)
+        }
+        if ready, case .botConfig(let reduced) = app?.nativeCard, let snapshot = reduced.snapshot,
+            let identity = app?.botIdentity
+        {
+            let size = BotConfigCardView.size(for: snapshot, maxWidth: width)
+            let rect = CGRect(origin: origin, size: size)
+            botConfigCard = BotConfigCardView.Style(
+                rect: rect,
+                identity: identity,
+                title: snapshot.title,
+                notice: snapshot.notice,
+                isClosed: snapshot.state == .closed,
+                ink: style.incomingText,
+                secondary: style.incomingMeta,
+                accent: style.accent,
+                dark: style.isDark
+            )
+            return rect
+        }
         let width = min(width, 232)
         let side = min(44, width)
         let icon = CGRect(origin: origin, size: CGSize(width: side, height: side))
-        let isPack = app?.isPack == true
-        webxdcKey = ready ? app?.key : nil
         if isPack, ready, let file = message.file { stickerPackFile = (message.chatId, file) }
         if isPack, app?.hasCover == true, let key = app?.key {
             packCover = (icon, StickerPackInstall.coverKey(accountId: key.accountId, messageId: key.messageId))
@@ -65,7 +107,9 @@ extension ChatRowLayout {
         let summaryText =
             isPack
             ? app?.pack?.pack.map { String(localized: "\($0.stickers.count) Stickers") } ?? String(localized: "Sticker Pack")
-            : app?.info?.summary.flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "App")
+            : app?.nativeType == .botConfigV1
+                ? String(localized: "Settings")
+                : app?.info?.summary.flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "App")
         let summary = line(summaryText, MacTypography.body, detail, labelWidth)
         let top = floor(icon.midY - (title.size.height + 2 + summary.size.height) / 2)
         parts.append(.init(layout: title, origin: CGPoint(x: left, y: top)))

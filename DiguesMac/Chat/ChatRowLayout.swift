@@ -502,8 +502,8 @@ struct ChatRowStyle {
 }
 
 enum ChatRowAction {
-    case url(URL), reveal, quote(Int), react(String?), media, voice, voiceSpeed, transcribe, download, webxdc, location, call,
-        senderProfile
+    case url(URL), reveal, quote(Int), react(String?), media, voice, voiceSpeed, transcribe, download, webxdc, botConfig,
+        location, call, senderProfile
 }
 
 struct ChatRowOptions: Equatable {
@@ -586,6 +586,8 @@ struct ChatRowLayout {
     private var mediaInset: CGFloat = 0
     var mediaTiles: [MediaTile] = []
     var locationCard: ChatLocationCard.Style?
+    var botConfigCard: BotConfigCardView.Style?
+    var nativeWebxdc: (chatId: Int, file: String, isTrustedBot: Bool)?
     /// The link preview card with its accent, the picture's box (a 54 pt thumbnail or a wide image under the text) and
     /// the page data it was laid out with, nil until that data is on disk.
     var linkCard: (rect: CGRect, accent: NSColor, image: CGRect?, preview: LinkPreview?)?

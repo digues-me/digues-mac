@@ -17,6 +17,11 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
     private var memberIds: [Int]?
     private var membersTask: Task<Void, Never>?
     private var mentionsTask: Task<Void, Never>?
+    var botContacts: [PeerContact] = []
+    var botContactsKey: String?
+    var botContactsTask: Task<Void, Never>?
+    var botConfigDiscoverTask: Task<Void, Never>?
+    var lastBotConfigDiscoverKey: String?
     private let activity: ChatActivity
     private let activityChat: ChatActivity.Chat
     private var pendingIncoming: [Int] = []
@@ -49,6 +54,7 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
 
     init(session: CoreSession, accountId: Int, chatId: Int, item: ChatListItem?, messageId: Int?) {
         WebxdcStore.shared.attach(client: session.client, events: session.macEvents)
+        BotConfigStore.shared.attach(client: session.client, events: session.macEvents)
         self.session = session
         activity = MacNavigationEvents.current(session)?.activity ?? ChatActivity()
         activityChat = ChatActivity.Chat(account: accountId, id: chatId)
@@ -91,6 +97,8 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         membersTask?.cancel()
         mentionsTask?.cancel()
         stickerLookup?.cancel()
+        botContactsTask?.cancel()
+        botConfigDiscoverTask?.cancel()
         memberIds = nil
     }
 
@@ -320,6 +328,7 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         view.needsLayout = true
         history.markEditing(composer.buffer?.edit?.id)
         refreshMentions()
+        updateBotConfigAndCommands()
         header.show(chat: store.chat, peer: store.peer, item: item)
         pinnedBar.show(store.pinned)
     }
@@ -330,6 +339,7 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         case .react(let emoji): react(to: message, with: emoji)
         case .quote(let id): history.jump(to: id)
         case .download: Task { await store.download(message) }
+        case .botConfig: openBotConfigSheet(messageId: message.id)
         case .webxdc:
             guard StickerPackInstall.isPack(message.fileName) else {
                 WebxdcWindow.open(session: session, accountId: store.accountId, message: message)
@@ -608,6 +618,8 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         membersTask?.cancel()
         mentionsTask?.cancel()
         stickerLookup?.cancel()
+        botContactsTask?.cancel()
+        botConfigDiscoverTask?.cancel()
         if let eventToken { session.macEvents.unregister(eventToken) }
         loop?.cancel()
         NotificationCenter.default.removeObserver(self)
