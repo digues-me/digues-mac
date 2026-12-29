@@ -47,6 +47,9 @@ private struct HistoryCore: CoreClient {
             var chat = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
             chat["freshMessageCounter"] = unread
             return try JSONDecoder().decode(R.self, from: JSONSerialization.data(withJSONObject: chat))
+        case "get_first_unread_message_of_chat":
+            let first = messages.values.filter { !$0.isOutgoing && $0.state == 10 }.map(\.id).min()
+            return try JSONDecoder().decode(R.self, from: JSONEncoder().encode(first))
         default: return try await base.request(method, params, as: R.self)
         }
     }
@@ -96,6 +99,7 @@ struct ChatHistoryViewTests {
             client: core, accountId: 1, chatId: 10, including: id, prepareMedia: { _ in },
             linkPreviewDefaults: defaults,
             draftDirectory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        store.opensAtFirstUnread = id == nil
         await store.loadNow()
         let frame = CGRect(x: 0, y: 0, width: 500, height: 360)
         let window = NSWindow(contentRect: frame, styleMask: [], backing: .buffered, defer: true)
@@ -320,5 +324,66 @@ struct ChatHistoryViewTests {
         let cell = try pane.displayedCell(index)
         #expect(cell.row?.entry.messageId == 30)
         #expect(cell.layer?.sublayers?.contains { $0.animation(forKey: "flash") != nil } == true)
+    }
+
+    @Test func rapidIncomingBurstAndMultiMessageBatchDoNotOverlap() async throws {
+        let core = FakeChatCore()
+        core.setIds(Array(1...20))
+        core.setIncoming(Set(21...30))
+        let pane = try await pane(core)
+        try pane.present()
+        defer { pane.window.orderOut(nil) }
+
+        func assertNoVisualOverlap() throws {
+            pane.window.displayIfNeeded()
+            CATransaction.flush()
+            let range = pane.table.rows(in: pane.scroll.documentVisibleRect)
+            guard range.location != NSNotFound, range.length > 1 else { return }
+            var previousBottom: CGFloat?
+            for row in range.location..<(range.location + range.length) {
+                let cell = try pane.displayedCell(row)
+                guard cell.row?.entry != .spacer else { continue }
+                let rect = pane.table.rect(ofRow: row)
+                let top = rect.minY + cell.arrivalOffset
+                let bottom = rect.maxY + cell.arrivalOffset
+                if let previousBottom {
+                    #expect(previousBottom <= top + 0.5)
+                }
+                previousBottom = bottom
+            }
+        }
+
+        // Rapid one-by-one incoming arrivals while the presentation clock is frozen (animations stay in flight).
+        for id in 21...26 {
+            core.setIds(Array(1...id))
+            await pane.store.loadNow()
+            try assertNoVisualOverlap()
+        }
+
+        // Multi-message batch arrival in a single load.
+        core.setIds(Array(1...30))
+        await pane.store.loadNow()
+        try assertNoVisualOverlap()
+    }
+
+    @Test func preloadReturnsWithinTimeoutWhenCoreIsSlow() async throws {
+        struct SlowCore: CoreClient {
+            func request<R: Decodable & Sendable>(
+                _ method: String, _ params: [any Encodable & Sendable], as: R.Type
+            ) async throws -> R {
+                try await Task.sleep(for: .seconds(10))
+                throw CancellationError()
+            }
+        }
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let store = ChatStore(
+            client: SlowCore(), accountId: 1, chatId: 10, prepareMedia: { _ in },
+            linkPreviewDefaults: defaults,
+            draftDirectory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        let started = ContinuousClock.now
+        await ChatPreload.load(store, timeout: .milliseconds(50))
+        let elapsed = started.duration(to: .now)
+        #expect(elapsed < .seconds(3))
+        #expect(store.chat == nil)
     }
 }

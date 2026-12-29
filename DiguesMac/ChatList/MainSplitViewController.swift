@@ -27,6 +27,7 @@ final class MainSplitViewController: NSSplitViewController {
     var onNavigate: (() -> Void)?
     private var routeLoop: ObservationLoop?
     private var profileAddressLoop: ObservationLoop?
+    private var lastProfileAddress: String?
     private var eventToken: UUID?
     private var switching: Task<Void, Never>?
     private var opening: Task<Void, Never>?
@@ -126,9 +127,12 @@ final class MainSplitViewController: NSSplitViewController {
             self.model.chatToOpen = nil
             self.handleRoute(route)
         }
+        lastProfileAddress = model.profiles.profiles.first { $0.id == accountId }?.address
         profileAddressLoop = ObservationLoop { [weak self] in
             guard let self else { return }
             let address = self.model.profiles.profiles.first { $0.id == self.accountId }?.address
+            guard address != self.lastProfileAddress else { return }
+            self.lastProfileAddress = address
             self.folders.updateProfileAddress(address)
             self.folders.syncNow()
         }

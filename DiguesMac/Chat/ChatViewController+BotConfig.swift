@@ -35,12 +35,16 @@ extension ChatViewController {
             if botContactsKey != key {
                 botContactsKey = key
                 botContactsTask?.cancel()
-                botContactsTask = Task { [weak self, client = session.client, store] in
-                    guard let contacts = try? await client.chatMembers(accountId: store.accountId, chatId: store.chatId),
-                        !Task.isCancelled, let self, self.botContactsKey == key
-                    else { return }
-                    self.botContacts = contacts.filter(\.isBot)
-                    self.applyEffectiveBotCommands()
+                if !store.members.isEmpty, Set(store.members.map(\.id)) == Set(ids) {
+                    self.botContacts = store.members.filter(\.isBot)
+                } else {
+                    botContactsTask = Task { [weak self, client = session.client, store] in
+                        guard let contacts = try? await client.chatMembers(accountId: store.accountId, chatId: store.chatId),
+                            !Task.isCancelled, let self, self.botContactsKey == key
+                        else { return }
+                        self.botContacts = contacts.filter(\.isBot)
+                        self.applyEffectiveBotCommands()
+                    }
                 }
             }
         } else {

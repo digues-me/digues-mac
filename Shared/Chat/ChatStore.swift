@@ -1375,9 +1375,29 @@ final class ChatStore {
                     }
                 }
             }
-            for id in page {
-                guard let message = fetched[id], let full = await fullText(of: message), full != message.text else { continue }
-                fetched[id] = message.withText(full)
+            let longIds = page.filter { fetched[$0]?.text.hasSuffix("[...]") == true }
+            if !longIds.isEmpty {
+                var expanded: [Int: String] = [:]
+                await withTaskGroup(of: (Int, String?).self) { group in
+                    var running = 0
+                    for id in longIds {
+                        guard let message = fetched[id] else { continue }
+                        if running == Self.metadataConcurrencyLimit {
+                            if let (doneId, full) = await group.next(), let full { expanded[doneId] = full }
+                            running -= 1
+                        }
+                        group.addTask { (id, await self.fullText(of: message)) }
+                        running += 1
+                    }
+                    for await (doneId, full) in group {
+                        if let full { expanded[doneId] = full }
+                    }
+                }
+                for (id, full) in expanded {
+                    if let message = fetched[id], full != message.text {
+                        fetched[id] = message.withText(full)
+                    }
+                }
             }
             let loaded = page.compactMap { fetched[$0] }
             let target = destination.flatMap { id in loaded.firstIndex(where: { $0.id == id }) }
@@ -1482,10 +1502,7 @@ final class ChatStore {
                 Task { await ViewOnceReaper.shared.reconcile(messages: loaded, chat: chat, accountId: accountId, client: client) }
             }
             if isVisible {
-                // Noticed only clears the badge; seen sends the read receipt and syncs the read state to other devices.
-                let unseen = messages.filter { !$0.isOutgoing && $0.state < 16 }.map(\.id)  // 16: DC_STATE_IN_SEEN
-                if !unseen.isEmpty { try await client.markseenMsgs(accountId: accountId, messageIds: unseen) }
-                try await client.marknoticedChat(accountId: accountId, chatId: chatId)
+                try await markVisibleMessagesRead()
             }
         } catch {
             guard requestVersion == pageRevision else { return }
@@ -1494,6 +1511,22 @@ final class ChatStore {
             historyReadError = error.localizedDescription
             self.error = error.localizedDescription
         }
+    }
+
+    /// Marks currently loaded incoming messages as seen and clears the chat's unread badge without re-fetching history.
+    func markVisibleRead() {
+        guard isVisible else { return }
+        Task { [weak self] in
+            guard let self, self.isVisible else { return }
+            try? await self.markVisibleMessagesRead()
+        }
+    }
+
+    private func markVisibleMessagesRead() async throws {
+        // Noticed only clears the badge; seen sends the read receipt and syncs the read state to other devices.
+        let unseen = messages.filter { !$0.isOutgoing && $0.state < 16 }.map(\.id)  // 16: DC_STATE_IN_SEEN
+        if !unseen.isEmpty { try await client.markseenMsgs(accountId: accountId, messageIds: unseen) }
+        try await client.marknoticedChat(accountId: accountId, chatId: chatId)
     }
 
     // MARK: - vCards

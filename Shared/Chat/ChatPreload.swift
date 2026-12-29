@@ -15,9 +15,9 @@ import Foundation
         return store
     }
 
-    /// Desktop swaps a whole pane at once. Subscribe before loading and wait for its complete first frame.
-    static func load(_ store: ChatStore) async {
-        await store.loadNow()
+    /// Desktop swaps a whole pane at once. Subscribe before loading and cap the wait so slow chats never stall switching.
+    static func load(_ store: ChatStore, timeout: Duration = .milliseconds(250)) async {
+        await run(store.loadNow, timeout: timeout)
     }
 
     /// Runs `work` and returns when it ends or `timeout` passed, whichever comes first; the work goes on after.

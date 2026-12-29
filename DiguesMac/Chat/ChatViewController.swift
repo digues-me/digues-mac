@@ -33,6 +33,7 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
     private var pendingIncoming: [Int] = []
     private let incomingLoader = Coalescer()
     private var shown = false
+    private var justPreloaded = false
     private var previewFiles: [ChatPreviewItem] = []
     private var previewIndex = 0
     private var embeddedPreview: ChatQuickLookView?
@@ -117,7 +118,14 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         guard force || memberIds != ids else { return }
         memberIds = ids
         membersTask?.cancel()
-        guard ids != nil else { composer.mentions = MentionRoster(); return }
+        guard let ids else { composer.mentions = MentionRoster(); return }
+        if !force, !store.members.isEmpty, Set(store.members.map(\.id)) == Set(ids) {
+            let ownName = selfName()
+            composer.mentions = MentionRoster(
+                members: store.members.map { MentionRoster.Member($0, name: $0.id == 1 ? ownName : nil) })
+            loadIncomingMentions()
+            return
+        }
         membersTask = Task { [weak self, client = session.client, store] in
             guard let contacts = try? await client.chatMembers(accountId: store.accountId, chatId: store.chatId),
                 !Task.isCancelled, let self, memberIds == ids
@@ -196,11 +204,14 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
 
     func preload(in size: CGSize) async {
         observeEvents()
+        store.opensAtFirstUnread = initialMessage == nil
         async let wallpapers: Void = AppearanceStore.shared.prepareWallpapers()
-        await ChatPreload.load(store)
+        await ChatPreload.load(store, timeout: Snapshot.isEnabled ? .seconds(5) : .milliseconds(250))
         await wallpapers
         guard !Task.isCancelled else { return }
         view.frame = CGRect(origin: .zero, size: size)
+        // Lay out the pane before binding history so the first measurement uses the real width instead of 640 pt.
+        view.layoutSubtreeIfNeeded()
         composer.bind()
         history.onAccent = { [weak self] in
             self?.header.setAccent($0)
@@ -224,6 +235,7 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         loop = ObservationLoop { [weak self] in self?.apply() }
         view.layoutSubtreeIfNeeded()
         if let initialMessage { history.jump(to: initialMessage) }
+        justPreloaded = true
     }
 
     override func loadView() {
@@ -638,7 +650,15 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         let visible = shown && !view.isHidden && view.window?.isKeyWindow == true
         guard store.isVisible != visible else { return }
         store.isVisible = visible
-        if visible { store.reload() }
+        if visible {
+            if justPreloaded && store.chat != nil {
+                justPreloaded = false
+                store.markVisibleRead()
+            } else {
+                justPreloaded = false
+                store.reload()
+            }
+        }
     }
 
     func saveDraft() { composer.buffer?.save() }

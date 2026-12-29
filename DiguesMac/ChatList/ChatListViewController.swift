@@ -189,7 +189,6 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
             }
         }
         loops = [
-            ObservationLoop { [weak self] in self?.applyMainRows() },
             ObservationLoop { [weak self] in self?.applyFolders() },
             ObservationLoop { [weak self] in self?.applyConnection() },
             ObservationLoop { [weak self] in self?.applyLoaded() },

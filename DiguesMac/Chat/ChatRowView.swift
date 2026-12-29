@@ -1020,6 +1020,13 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
         return below.y >= top.y ? 1 : -1
     }
 
+    /// Stops any in-flight arrival or displacement animations on this row.
+    func cancelMotion() {
+        layer?.removeAnimation(forKey: "arrival")
+        layer?.removeAnimation(forKey: "arrivalFade")
+        layer?.removeAnimation(forKey: "displacement")
+    }
+
     /// Glides the row back from `offset` (down is positive): the send curve while our bubble flies, else the list spring.
     func animateDisplacement(from offset: CGFloat, sent: Bool) {
         guard abs(offset) > 0.5, let layer else { return }
@@ -1037,8 +1044,7 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
     func animateArrival(shift: CGFloat, sent: Bool, field: CGRect?) {
         guard let row, let layer, !PowerSaving.reducesMotion else { return }
         guard let field else {
-            animateDisplacement(
-                from: sent ? shift : max(shift, bounds.height * DiguesHistoryMotion.insertionOffsetFactor), sent: sent)
+            animateDisplacement(from: shift, sent: sent)
             return
         }
         let bubble = convert(CGRect(origin: row.origin(in: bounds.width), size: row.size), to: nil)

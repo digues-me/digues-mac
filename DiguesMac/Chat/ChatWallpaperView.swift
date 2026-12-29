@@ -35,6 +35,14 @@ final class ChatWallpaperView: NSView {
     private var photo: CGImage?
     private var preparePhoto: Task<Void, Never>?
 
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+    }
+
+    required init?(coder: NSCoder) { nil }
+
     func apply(_ value: DiguesTheme.WallpaperPalette) {
         guard value != palette else { return }
         preparePhoto?.cancel()

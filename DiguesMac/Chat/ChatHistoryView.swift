@@ -55,20 +55,18 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
     private var style = ChatRowStyle()
     private var entries: [ChatHistoryEntry] = []
     private var cache: [String: Measured] = [:]
-    /// Links with no stored preview, so each update doesn't look for their file again.
-    private var previewMisses: Set<URL> = []
     private var heights: [CGFloat] = []
     private var loop: ObservationLoop?
     private var viewport = CGSize.zero
     private var resizing: Anchor?
     private var mutating = false
+    private var suppressUpdates = false
     private var unreadId: Int?
     private var needsOpeningPosition = true
     private var hasBound = false
     private var pendingJump: Int?
     private var flashOnDisplay: Int?
-    private var arrivalsOnDisplay: Set<String> = []
-    private var arrivalMotion: (shift: CGFloat, sent: Bool) = (0, false)
+    private var pendingArrivals: [String: (shift: CGFloat, sent: Bool)] = [:]
     /// The composer's text field in window coordinates, where a sent bubble starts its flight.
     var composerField: () -> CGRect? = { nil }
     private var scrollMotion: (start: CGFloat, end: CGFloat, began: CFTimeInterval, message: Int?)?
@@ -131,11 +129,7 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
     required init?(coder: NSCoder) { nil }
 
     func prepareWallpaper() async {
-        async let prepared: Void = wallpaper.prepareForDisplay()
-        async let nativeCards: Void = prepareNativeBotConfigCards()
-        await prepareUnreadBoundary()
-        await nativeCards
-        await prepared
+        await wallpaper.prepareForDisplay()
     }
 
     /// First unread incoming message id among visible history items (never landing on a hidden silent bot pack).
@@ -150,95 +144,6 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         return nil
     }
 
-    /// All unread incoming message ids among visible history items.
-    private nonisolated static func unreadIds(in items: [HistoryItem]) -> [Int] {
-        var ids: [Int] = []
-        for item in items {
-            guard case .message(let message, _, _, _, _, _, let album, _, _) = item else { continue }
-            let candidates = album.isEmpty ? [message] : album
-            for candidate in candidates where !candidate.isOutgoing && candidate.state == 10 {
-                ids.append(candidate.id)
-            }
-        }
-        return ids
-    }
-
-    /// Warms `WebxdcNativeStore`, `AskStore` and `BotConfigStore` for incoming WebXDC messages in 1:1 bot chats before the first frame.
-    private func prepareNativeBotConfigCards() async {
-        guard store.chat?.chatType == "Single", store.chat?.isSelfTalk != true, store.chat?.isDeviceChat != true,
-            store.peer?.isBot == true
-        else { return }
-        let candidates: [(id: Int, file: String)] = Array(
-            store.messages.compactMap { message in
-                guard !message.isOutgoing, message.viewType == "Webxdc",
-                    (message.downloadState ?? "Done") == "Done",
-                    let file = message.file, !StickerPackInstall.isPack(message.fileName)
-                else { return nil }
-                return (message.id, file)
-            }.suffix(12))
-        guard !candidates.isEmpty else { return }
-        let accountId = store.accountId
-        let chatId = store.chatId
-        await withTaskGroup(of: Void.self) { group in
-            var next = 0
-            let limit = min(4, candidates.count)
-            while next < limit {
-                let candidate = candidates[next]
-                next += 1
-                group.addTask {
-                    await Self.warmNativeCard(
-                        accountId: accountId, chatId: chatId, messageId: candidate.id, file: candidate.file)
-                }
-            }
-            while await group.next() != nil {
-                if next < candidates.count, !Task.isCancelled {
-                    let candidate = candidates[next]
-                    next += 1
-                    group.addTask {
-                        await Self.warmNativeCard(
-                            accountId: accountId, chatId: chatId, messageId: candidate.id, file: candidate.file)
-                    }
-                }
-            }
-        }
-    }
-
-    private static func warmNativeCard(accountId: Int, chatId: Int, messageId: Int, file: String) async {
-        guard !Task.isCancelled else { return }
-        let resolved = await WebxdcNativeStore.shared.load(
-            accountId: accountId, messageId: messageId, file: file)
-        guard !Task.isCancelled else { return }
-        switch resolved {
-        case .askV1:
-            await AskStore.shared.load(accountId: accountId, messageId: messageId)
-        case .botConfigV1:
-            await BotConfigStore.shared.load(accountId: accountId, chatId: chatId, messageId: messageId)
-        default:
-            break
-        }
-    }
-
-    /// A large unread backlog can start before the preloaded page. Find its boundary before the pane is presented.
-    private func prepareUnreadBoundary() async {
-        guard store.loadedAnchor == nil, !store.hasNewer, store.hasOlder, let count = store.chat?.freshMessageCounter,
-            count > 0
-        else { return }
-        func freshIds() -> [Int] { Self.unreadIds(in: store.historyItems) }
-        var known = Set(freshIds())
-        guard known.count < count else { return }
-        while known.count < count, store.hasOlder, store.historyReadError == nil, let previous = store.oldestPageId {
-            store.loadOlder()
-            await store.loadNow()
-            guard !Task.isCancelled, store.loadedAnchor == nil, pendingJump == nil, !followsLatest else { return }
-            guard store.oldestPageId != previous else { break }
-            let fresh = freshIds()
-            known.formUnion(fresh)
-            if let first = fresh.first { unreadId = first }
-        }
-        needsOpeningPosition = true
-        update()
-    }
-
     func bind() {
         hasBound = true
         player.onChange = { [weak self] in
@@ -247,7 +152,9 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
                 (table.view(atColumn: 0, row: index, makeIfNecessary: false) as? ChatRowView)?.playbackChanged()
             }
         }
+        suppressUpdates = true
         themeLoop = ObservationLoop { [weak self] in self?.applyTheme() }
+        suppressUpdates = false
         NotificationCenter.default.addObserver(
             self, selector: #selector(systemChanged(_:)), name: UserDefaults.didChangeNotification,
             object: UserDefaults.standard)
@@ -483,13 +390,13 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         mutating = false
         if viewport != visibleSize {
             viewport = visibleSize
-            update(keeping: saved)
+            if hasBound { update(keeping: saved) }
         }
         layoutControls()
     }
 
     private func update(keeping saved: Anchor? = nil) {
-        guard !mutating else { return }
+        guard !mutating, !suppressUpdates else { return }
         if !selection.ids.isEmpty {
             let old = selection.ids
             selection.retain(Set(store.messages.map(\.id)))
@@ -498,10 +405,11 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         let items = store.historyItems
         let opening = hasBound && needsOpeningPosition && store.chat != nil && (store.historyReadError == nil || !items.isEmpty)
         if opening, unreadId == nil {
-            unreadId = Self.firstUnreadId(in: items)
+            unreadId = store.unreadBoundaryId ?? Self.firstUnreadId(in: items)
         }
         var next: [ChatHistoryEntry] = [.spacer]
         for item in items {
+            if case .unread = item { continue }
             if let unreadId, item.messageIds.contains(unreadId) { next.append(.unread) }
             next.append(.item(item))
         }
@@ -525,8 +433,10 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         var oldPositions: [String: CGFloat] = [:]
         if animate {
             for index in visibleRows() {
+                let id = old[index].id
                 let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false) as? ChatRowView
-                oldPositions[old[index].id] = table.rect(ofRow: index).minY - visibleHistory.minY + (cell?.arrivalOffset ?? 0)
+                let offset = pendingArrivals[id]?.shift ?? cell?.arrivalOffset ?? 0
+                oldPositions[id] = table.rect(ofRow: index).minY - visibleHistory.minY + offset
             }
         }
         mutating = true
@@ -631,14 +541,7 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
                 {
                     if let url = MessageLinks.firstWebURL(in: shownText), !LinkPreviewStore.hasFailed(url) {
                         options.preview = url
-                        if let warm = LinkPreviewStore.warm(url) {
-                            options.linkPreview = warm
-                            // Fetched since: the file exists from now on, also after the memory cache drops it.
-                            previewMisses.remove(url)
-                        } else if !previewMisses.contains(url) {
-                            options.linkPreview = LinkPreviewStore.cached(url)
-                            if options.linkPreview == nil { previewMisses.insert(url) }
-                        }
+                        options.linkPreview = LinkPreviewStore.warm(url)
                     }
                 }
             }
@@ -661,15 +564,18 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         entries = next
         let ids = next.map(\.id), oldIds = old.map(\.id)
         var landed: Int?
+        var layoutChanged = false
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0
             context.allowsImplicitAnimation = false
             column.width = width
             if old.isEmpty {
                 table.reloadData()
+                layoutChanged = !next.isEmpty
             } else {
                 let difference = ids.difference(from: oldIds)
                 if !difference.isEmpty {
+                    layoutChanged = true
                     table.beginUpdates()
                     for change in difference {
                         switch change {
@@ -681,32 +587,39 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
                 }
                 let previous = Dictionary(uniqueKeysWithValues: zip(oldIds, oldHeights))
                 let changed = IndexSet(next.indices.filter { previous[ids[$0]] != heights[$0] })
-                if !changed.isEmpty { table.noteHeightOfRows(withIndexesChanged: changed) }
-                for index in visibleRows() where needsRebind.contains(ids[index]) {
-                    guard let layout = cache[ids[index]]?.layout,
-                        let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false) as? ChatRowView
-                    else { continue }
-                    cell.show(layout)
-                    cell.showSelection(selection.ids)
+                if !changed.isEmpty {
+                    layoutChanged = true
+                    table.noteHeightOfRows(withIndexesChanged: changed)
                 }
             }
             table.layoutSubtreeIfNeeded()
-            guard viewport.width > 0, viewport.height > 0 else { return }
-            if opening { needsOpeningPosition = false }
-            if let id = pendingJump, let index = next.firstIndex(where: { $0.messageIds.contains(id) }) {
-                pendingJump = nil
-                scrollTo(y: table.rect(ofRow: index).midY - viewport.height / 2)
-                landed = id
-            } else if let id = pendingJump, store.loadedAnchor == id {
-                pendingJump = nil
-                restore(anchor)
-            } else if followsLatest, !store.hasNewer {
-                followsLatest = false
-                restore(.bottom)
-            } else if opening, let index = next.firstIndex(of: .unread) {
-                scrollTo(y: table.rect(ofRow: index).minY)
-            } else {
-                restore(anchor)
+            if viewport.width > 0, viewport.height > 0 {
+                if opening { needsOpeningPosition = false }
+                if let id = pendingJump, let index = next.firstIndex(where: { $0.messageIds.contains(id) }) {
+                    pendingJump = nil
+                    scrollTo(y: table.rect(ofRow: index).midY - viewport.height / 2)
+                    landed = id
+                } else if let id = pendingJump, store.loadedAnchor == id {
+                    pendingJump = nil
+                    restore(anchor)
+                } else if followsLatest, !store.hasNewer {
+                    followsLatest = false
+                    restore(.bottom)
+                } else if opening, let index = next.firstIndex(of: .unread) {
+                    scrollTo(y: table.rect(ofRow: index).minY)
+                } else {
+                    restore(anchor)
+                }
+            }
+            if !old.isEmpty, !needsRebind.isEmpty {
+                table.enumerateAvailableRowViews { rowView, index in
+                    guard ids.indices.contains(index), needsRebind.contains(ids[index]),
+                        let layout = cache[ids[index]]?.layout,
+                        let cell = rowView.view(atColumn: 0) as? ChatRowView
+                    else { return }
+                    cell.show(layout)
+                    cell.showSelection(selection.ids)
+                }
             }
         }
         if let landed { flash(landed) }
@@ -714,22 +627,42 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
             let inserted = Set(appended.filter { $0.message != nil }.map(\.id)).subtracting(oldIds)
             let sent = appended.contains { $0.message?.isOutgoing == true && inserted.contains($0.id) }
             let visible = rows(in: visibleHistory)
-            let moved = visible.lazy.compactMap { index in
-                oldPositions[ids[index]].map { $0 - (self.table.rect(ofRow: index).minY - self.visibleHistory.minY) }
+            // Anchor shift to the bottommost visible non-spacer row above the insertion so rapid bursts never overlap.
+            let moved = visible.reversed().lazy.compactMap { index -> CGFloat? in
+                let id = ids[index]
+                guard self.entries[index] != .spacer, !inserted.contains(id), let oldY = oldPositions[id] else { return nil }
+                return oldY - (self.table.rect(ofRow: index).minY - self.visibleHistory.minY)
             }
             .first
-            let shift = moved ?? next.indices.filter { inserted.contains(ids[$0]) }.reduce(0) { $0 + heights[$1] }
-            arrivalMotion = (shift, sent)
+            let insertedHeight = next.indices.filter { inserted.contains(ids[$0]) }.reduce(CGFloat(0)) { $0 + heights[$1] }
+            let baseShift = moved ?? insertedHeight
+            let arrivalShift =
+                sent
+                ? baseShift
+                : inserted.count == 1
+                    ? max(baseShift, insertedHeight * DiguesHistoryMotion.insertionOffsetFactor)
+                    : max(baseShift, insertedHeight)
             for index in visible {
                 let id = ids[index]
                 if inserted.contains(id) {
-                    arrivalsOnDisplay.insert(id)
+                    pendingArrivals[id] = (arrivalShift, sent)
                     table.view(atColumn: 0, row: index, makeIfNecessary: false)?.needsDisplay = true
                 } else if let y = oldPositions[id],
                     let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false) as? ChatRowView
                 {
-                    cell.animateDisplacement(from: y - (table.rect(ofRow: index).minY - visibleHistory.minY), sent: sent)
+                    let displacement = y - (table.rect(ofRow: index).minY - visibleHistory.minY)
+                    if pendingArrivals[id] != nil {
+                        pendingArrivals[id] = (displacement, sent)
+                        cell.needsDisplay = true
+                    } else {
+                        cell.animateDisplacement(from: displacement, sent: sent)
+                    }
                 }
+            }
+        } else if layoutChanged {
+            pendingArrivals.removeAll()
+            table.enumerateAvailableRowViews { rowView, _ in
+                (rowView.view(atColumn: 0) as? ChatRowView)?.cancelMotion()
             }
         }
         if case .rows = anchor {
@@ -814,9 +747,10 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
 
     private func updateControls() {
         updatePlayback()
-        if flashOnDisplay != nil || !arrivalsOnDisplay.isEmpty {
+        if flashOnDisplay != nil || !pendingArrivals.isEmpty {
             let visible = rows(in: visibleHistory).map { entries[$0] }
-            arrivalsOnDisplay.formIntersection(visible.map(\.id))
+            let visibleIds = Set(visible.map(\.id))
+            pendingArrivals = pendingArrivals.filter { visibleIds.contains($0.key) }
             if let id = flashOnDisplay, !visible.contains(where: { $0.messageIds.contains(id) }) { flashOnDisplay = nil }
         }
         let visible = visibleRows()
@@ -889,16 +823,15 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
     }
 
     private func willDisplay(_ cell: ChatRowView) {
-        guard flashOnDisplay != nil || !arrivalsOnDisplay.isEmpty,
+        guard flashOnDisplay != nil || !pendingArrivals.isEmpty,
             let entry = cell.row?.entry, entry.messageId != nil, cell.window?.isVisible == true,
             !cell.isHiddenOrHasHiddenAncestor,
             visibleHistory.intersects(cell.convert(cell.bounds, to: table))
         else { return }
-        if arrivalsOnDisplay.remove(entry.id) != nil {
-            let sent = arrivalMotion.sent
+        if let motion = pendingArrivals.removeValue(forKey: entry.id) {
             cell.animateArrival(
-                shift: arrivalMotion.shift, sent: sent,
-                field: sent && entry.message?.isOutgoing == true ? composerField() : nil)
+                shift: motion.shift, sent: motion.sent,
+                field: motion.sent && entry.message?.isOutgoing == true ? composerField() : nil)
         }
         if let flashOnDisplay, entry.messageIds.contains(flashOnDisplay) {
             self.flashOnDisplay = nil
