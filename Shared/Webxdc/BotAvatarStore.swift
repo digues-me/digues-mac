@@ -43,12 +43,8 @@ import Observation
         avatars[PresenceStore.ChatKey(accountId: accountId, chatId: chatId)]
     }
 
-    /// Synchronous frame-0 lookup for chat list rows: hydrates the account's cache folder once if needed,
-    /// then returns the persisted poster + optional idle video URL without any async hop.
+    /// Synchronous read-only frame-0 lookup for chat list rows (never mutates `@Observable` state during view updates).
     func chatListAvatar(accountId: Int, chatId: Int) -> CachedChatListAvatar? {
-        if !hydratedAccounts.contains(accountId) {
-            hydrateFromDisk(accountId: accountId)
-        }
         let key = PresenceStore.ChatKey(accountId: accountId, chatId: chatId)
         if let live = avatars[key], let posterURL = live.posterURL {
             return CachedChatListAvatar(
@@ -58,17 +54,15 @@ import Observation
                 idleVideoURL: live.idleVideoURL
             )
         }
-        guard let cached = persistedByChat[key] else { return nil }
-        // Caches/ may be purged by the OS; gracefully fall back to the default avatar if gone.
-        guard FileManager.default.fileExists(atPath: cached.posterURL.path) else {
-            persistedByChat.removeValue(forKey: key)
-            return nil
-        }
+        guard let cached = persistedByChat[key],
+            FileManager.default.fileExists(atPath: cached.posterURL.path)
+        else { return nil }
         return cached
     }
 
     /// Reads `Caches/bot-avatars/<accountId>/` synchronously on startup so the first chat-list frame has transparent posters.
     func hydrateFromDisk(accountId: Int) {
+        guard !hydratedAccounts.contains(accountId) else { return }
         hydratedAccounts.insert(accountId)
         let accountDir = cacheRoot.appendingPathComponent("\(accountId)", isDirectory: true)
         let fm = FileManager.default
@@ -205,19 +199,31 @@ import Observation
 
         inspectedMessages.insert(msgKey)
         let chatKey = PresenceStore.ChatKey(accountId: accountId, chatId: chatId)
-        if let existing = avatars[chatKey], loaded.rev <= existing.rev {
+        let knownRev = max(avatars[chatKey]?.rev ?? 0, persistedByChat[chatKey]?.rev ?? 0)
+        if loaded.rev < knownRev || (avatars[chatKey] != nil && loaded.rev <= knownRev) {
+            if let oldPosterURL = loaded.posterURL {
+                try? FileManager.default.removeItem(at: oldPosterURL.deletingLastPathComponent())
+            }
             return
         }
 
         // Rename cache folder to include actual `rev` and prune older revisions for this chat.
+        // If the exact `<chat>-<msg>-rev<rev>` folder already exists on disk (e.g. after relaunch while playing),
+        // reuse it in place instead of deleting files out from under an active AVPlayer.
         var finalAvatar = loaded
         if let oldPosterURL = loaded.posterURL {
             let oldDir = oldPosterURL.deletingLastPathComponent()
             let finalDir = cacheDirectory(accountId: accountId, chatId: chatId, messageId: messageId, rev: loaded.rev)
             let fm = FileManager.default
+            let alreadyInstalled = fm.fileExists(atPath: finalDir.appendingPathComponent("poster.png").path)
             if oldDir != finalDir {
-                try? fm.removeItem(at: finalDir)
-                if (try? fm.moveItem(at: oldDir, to: finalDir)) != nil {
+                if alreadyInstalled {
+                    try? fm.removeItem(at: oldDir)
+                } else {
+                    try? fm.removeItem(at: finalDir)
+                    _ = try? fm.moveItem(at: oldDir, to: finalDir)
+                }
+                if fm.fileExists(atPath: finalDir.appendingPathComponent("poster.png").path) {
                     var remappedStates: [PresenceKind: BotAvatar.StateClip] = [:]
                     for (kind, clip) in loaded.states {
                         if case .video(let url) = clip.media {

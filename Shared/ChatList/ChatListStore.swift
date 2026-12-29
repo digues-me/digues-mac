@@ -54,6 +54,7 @@ final class ChatListStore {
     /// Shown in the header instead of "Chats" while core isn't connected; nil when online.
     private(set) var connection: Connection?
     private var connectivityTask: Task<Void, Never>?
+    private var botAvatarScanTask: Task<Void, Never>?
     private var connectionShownAt: ContinuousClock.Instant?
     let client: any CoreClient
     private let reloader = Coalescer()
@@ -266,6 +267,7 @@ final class ChatListStore {
             archivedChats = allArchived
             let combinedPreviews = archivedPreviews.merging(enriched.previews) { _, active in active }
             if combinedPreviews != mediaPreviews { mediaPreviews = combinedPreviews }
+            BotAvatarStore.shared.hydrateFromDisk(accountId: accountId)
             unread = Self.unread(chats)
             if newRows != rows {
                 withAnimation(isLoaded ? DiguesMotion.standardSpring : nil) { rows = newRows }
@@ -274,9 +276,10 @@ final class ChatListStore {
             error = nil
             let scanIds = chats.compactMap(\.chat).filter { !$0.isSelfTalk && !$0.isDeviceTalk }.map(\.id)
             if !scanIds.isEmpty {
+                botAvatarScanTask?.cancel()
                 let acct = accountId
                 let rpc = client
-                Task { @MainActor in
+                botAvatarScanTask = Task { @MainActor in
                     await BotAvatarStore.shared.scanDownloadedBotAvatars(accountId: acct, chatIds: scanIds, client: rpc)
                 }
             }
