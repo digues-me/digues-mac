@@ -457,10 +457,11 @@ final class BotHeaderAvatarView: NSView {
         }
         let incomingPlayer = player(forIsA: incomingIsA)
         let incomingDeck = deck(forIsA: incomingIsA)
+        let outgoingDeck = deck(forIsA: outgoingIsA)
         incomingPlayer.play()
 
         CATransaction.begin()
-        CATransaction.setAnimationDuration(0.24)
+        CATransaction.setAnimationDuration(0.12)
         CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeInEaseOut))
         CATransaction.setCompletionBlock { [weak self] in
             Task { @MainActor [weak self] in
@@ -477,7 +478,9 @@ final class BotHeaderAvatarView: NSView {
             }
         }
         incomingDeck.opacity = 1
+        outgoingDeck.opacity = 0
         CATransaction.commit()
+        customLayer.isHidden = true
     }
 
     private func stopVideoPlayback() {
@@ -497,6 +500,9 @@ final class BotHeaderAvatarView: NSView {
         deckA.opacity = 0
         deckB.opacity = 0
         CATransaction.commit()
+        if avatar != nil {
+            customLayer.isHidden = false
+        }
     }
 
     private func stopCustomPlayback() {
