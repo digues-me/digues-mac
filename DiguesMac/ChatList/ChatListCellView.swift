@@ -150,7 +150,8 @@ final class ChatListCellView: NSTableCellView, SidebarThemedCell {
     }()
 
     func configure(
-        _ item: ChatListItem, selfName: String? = nil, mediaPreview: ChatListMediaPreview? = nil, tags: [ChatFolder] = []
+        _ item: ChatListItem, accountId: Int? = nil, selfName: String? = nil,
+        mediaPreview: ChatListMediaPreview? = nil, tags: [ChatFolder] = []
     ) {
         self.item = item
         self.selfName = selfName
@@ -158,7 +159,7 @@ final class ChatListCellView: NSTableCellView, SidebarThemedCell {
         self.tags = tags
         tagStrip.tags = tags
         tagStrip.isHidden = tags.isEmpty
-        avatar.show(item)
+        avatar.show(item, accountId: accountId, animateIdle: true)
         title.stringValue = item.name
         deviceBadge.isHidden = !item.isDeviceTalk
         muteIcon.isHidden = !item.isMuted

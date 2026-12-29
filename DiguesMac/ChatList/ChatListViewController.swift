@@ -691,7 +691,8 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
                 let cell = tableView.view(atColumn: 0, row: index, makeIfNecessary: false) as? ChatListCellView
             else { continue }
             cell.configure(
-                item, selfName: selfName(), mediaPreview: activeStore.mediaPreview(for: item.id),
+                item, accountId: activeStore.accountId, selfName: selfName(),
+                mediaPreview: activeStore.mediaPreview(for: item.id),
                 tags: current[item.id] ?? [])
         }
     }
@@ -740,7 +741,9 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
             guard case .chat(let item) = rows[index], previous[item.id] != previews[item.id],
                 let cell = tableView.view(atColumn: 0, row: index, makeIfNecessary: false) as? ChatListCellView
             else { continue }
-            cell.configure(item, selfName: selfName(), mediaPreview: previews[item.id], tags: folders.tags(for: item))
+            cell.configure(
+                item, accountId: activeStore.accountId, selfName: selfName(), mediaPreview: previews[item.id],
+                tags: folders.tags(for: item))
         }
     }
 
@@ -812,7 +815,8 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
         case .chat(let item):
             let tags = mode == .main ? folders.tags(for: item) : []
             (cell as? ChatListCellView)?.configure(
-                item, selfName: selfName(), mediaPreview: activeStore.mediaPreview(for: item.id), tags: tags)
+                item, accountId: activeStore.accountId, selfName: selfName(),
+                mediaPreview: activeStore.mediaPreview(for: item.id), tags: tags)
         case .archive(let unread, _):
             (cell as? ArchiveLinkCellView)?.configure(unread: unread)
             (cell as? ArchiveRowCellView)?.configure(unread: unread, top: store.archivedTop)

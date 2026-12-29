@@ -1,15 +1,47 @@
+import AVFoundation
 import AppKit
 import Chatmail
 import ImageIO
 import SwiftUI
 
-/// Round avatar: the chat's picture, or initials or a symbol on its colour gradient. Same frame either way.
+/// Bounds concurrent `AVQueuePlayer` instances in the Mac chat list to at most 3 active hardware decode sessions.
+@MainActor final class MacBotAvatarListPlaybackPool {
+    static let shared = MacBotAvatarListPlaybackPool()
+
+    private static let maxActivePlayers = 3
+    private var activeIds: [ObjectIdentifier] = []
+
+    private init() {}
+
+    func acquire(id: ObjectIdentifier) -> Bool {
+        if activeIds.contains(id) { return true }
+        guard activeIds.count < Self.maxActivePlayers else { return false }
+        activeIds.append(id)
+        return true
+    }
+
+    func release(id: ObjectIdentifier) {
+        activeIds.removeAll { $0 == id }
+    }
+}
+
+/// Round avatar (or floating transparent bot avatar with optional subtle idle video playback). Same frame either way.
 @MainActor
 final class AvatarView: NSView {
     private let gradient = CAGradientLayer()
     private let picture = CALayer()
+    private let videoLayer = AVPlayerLayer()
     private let initials = NSTextField(labelWithString: "")
     private let symbol = NSImageView()
+
+    private var isFloating = false
+    private var idleVideoURL: URL?
+    private var queuePlayer: AVQueuePlayer?
+    private var looper: AVPlayerLooper?
+    private var readyObservation: NSKeyValueObservation?
+    private var windowObservers: [NSObjectProtocol] = []
+    private var policyObservers: [NSObjectProtocol] = []
+    private var poolId: ObjectIdentifier { ObjectIdentifier(self) }
 
     init() {
         super.init(frame: .zero)
@@ -18,8 +50,13 @@ final class AvatarView: NSView {
         gradient.startPoint = CGPoint(x: 0.5, y: 1)
         gradient.endPoint = CGPoint(x: 0.5, y: 0)
         picture.contentsGravity = .resizeAspectFill
+        videoLayer.videoGravity = .resizeAspect
+        videoLayer.backgroundColor = NSColor.clear.cgColor
+        videoLayer.isOpaque = false
+        videoLayer.opacity = 0
         layer?.addSublayer(gradient)
         layer?.addSublayer(picture)
+        layer?.addSublayer(videoLayer)
         initials.font = MacTypography.avatarInitials
         initials.textColor = .white
         initials.alignment = .center
@@ -27,11 +64,27 @@ final class AvatarView: NSView {
         symbol.symbolConfiguration = .init(pointSize: 22, weight: .medium)
         addSubview(initials)
         addSubview(symbol)
+
+        installPolicyObservers()
     }
 
     required init?(coder: NSCoder) { nil }
 
-    func show(_ item: ChatListItem) {
+    isolated deinit {
+        tearDownIdlePlayer()
+        for obs in windowObservers { NotificationCenter.default.removeObserver(obs) }
+        for obs in policyObservers { NotificationCenter.default.removeObserver(obs) }
+    }
+
+    func show(_ item: ChatListItem, accountId: Int? = nil, animateIdle: Bool = false) {
+        if !item.isDeviceTalk, !item.isSelfTalk, let accountId,
+            let cached = BotAvatarStore.shared.chatListAvatar(accountId: accountId, chatId: item.id),
+            cached.presentation == .floating,
+            let poster = AvatarImages.image(atPath: cached.posterURL.path, pixelSize: 200)
+        {
+            showFloating(poster: poster, idleVideoURL: animateIdle ? cached.idleVideoURL : nil)
+            return
+        }
         show(
             id: item.id, name: item.name, coreColor: item.avatarContactColor, picture: item.avatarPath,
             isDevice: item.isDeviceTalk, isSelf: item.isSelfTalk)
@@ -65,7 +118,34 @@ final class AvatarView: NSView {
         initials.isHidden = image != nil
     }
 
+    private func showFloating(poster: CGImage, idleVideoURL: URL?) {
+        isFloating = true
+        layer?.masksToBounds = false
+        layer?.cornerRadius = 0
+        gradient.isHidden = true
+        initials.isHidden = true
+        symbol.isHidden = true
+        picture.contentsGravity = .resizeAspect
+        picture.contents = poster
+        if self.idleVideoURL != idleVideoURL {
+            tearDownIdlePlayer()
+            self.idleVideoURL = idleVideoURL
+        }
+        updateFloatingShadow()
+        startIdleIfAllowed()
+    }
+
     private func show(id: Int, name: String, coreColor: String?, picture path: String?, isDevice: Bool, isSelf: Bool) {
+        if isFloating {
+            isFloating = false
+            idleVideoURL = nil
+            tearDownIdlePlayer()
+            layer?.masksToBounds = true
+            layer?.shadowOpacity = 0
+            gradient.isHidden = false
+            picture.contentsGravity = .resizeAspectFill
+            needsLayout = true
+        }
         if isDevice {
             show(colors: DiguesAvatarPalette.accentSystemGradient, symbol: "desktopcomputer")
         } else if isSelf {
@@ -86,10 +166,137 @@ final class AvatarView: NSView {
         symbol.image = name.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
     }
 
+    private var shouldPlayIdleVideo: Bool {
+        guard isFloating, idleVideoURL != nil,
+            !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+            !ProcessInfo.processInfo.isLowPowerModeEnabled,
+            ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue,
+            let window, window.isVisible, !window.isMiniaturized,
+            window.occlusionState.contains(.visible) || Snapshot.isEnabled,
+            !isHiddenOrHasHiddenAncestor
+        else { return false }
+        return true
+    }
+
+    private func startIdleIfAllowed() {
+        guard shouldPlayIdleVideo, let url = idleVideoURL else {
+            tearDownIdlePlayer()
+            return
+        }
+        guard queuePlayer == nil else {
+            queuePlayer?.play()
+            return
+        }
+        guard MacBotAvatarListPlaybackPool.shared.acquire(id: poolId) else { return }
+
+        let player = AVQueuePlayer()
+        player.isMuted = true
+        player.preventsDisplaySleepDuringVideoPlayback = false
+        player.allowsExternalPlayback = false
+        let template = AVPlayerItem(url: url)
+        let looper = AVPlayerLooper(player: player, templateItem: template)
+        self.queuePlayer = player
+        self.looper = looper
+        videoLayer.player = player
+
+        readyObservation = player.observe(\.currentItem?.status, options: [.initial, .new]) { [weak self] observed, _ in
+            guard observed.currentItem?.status == .readyToPlay else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.queuePlayer != nil else { return }
+                self.readyObservation?.invalidate()
+                self.readyObservation = nil
+                CATransaction.begin()
+                CATransaction.setAnimationDuration(0.18)
+                self.videoLayer.opacity = 1
+                CATransaction.commit()
+            }
+        }
+        player.play()
+    }
+
+    private func tearDownIdlePlayer() {
+        readyObservation?.invalidate()
+        readyObservation = nil
+        looper?.disableLooping()
+        looper = nil
+        queuePlayer?.pause()
+        queuePlayer?.removeAllItems()
+        queuePlayer = nil
+        videoLayer.player = nil
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        videoLayer.opacity = 0
+        CATransaction.commit()
+        MacBotAvatarListPlaybackPool.shared.release(id: poolId)
+    }
+
+    private func updateFloatingShadow() {
+        guard isFloating, let layer else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            layer.shadowColor = NSColor.black.cgColor
+            layer.shadowOpacity = isDark ? 0.08 : 0.14
+            layer.shadowRadius = 3
+            layer.shadowOffset = CGSize(width: 0, height: -1.5)
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateFloatingShadow()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        for obs in windowObservers { NotificationCenter.default.removeObserver(obs) }
+        windowObservers.removeAll()
+        if let window {
+            let nc = NotificationCenter.default
+            let names: [Notification.Name] = [
+                NSWindow.didChangeOcclusionStateNotification,
+                NSWindow.didMiniaturizeNotification,
+                NSWindow.didDeminiaturizeNotification,
+            ]
+            windowObservers = names.map { name in
+                nc.addObserver(forName: name, object: window, queue: nil) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        self?.startIdleIfAllowed()
+                    }
+                }
+            }
+            startIdleIfAllowed()
+        } else {
+            tearDownIdlePlayer()
+        }
+    }
+
+    private func installPolicyObservers() {
+        let nc = NotificationCenter.default
+        let names: [Notification.Name] = [
+            .NSProcessInfoPowerStateDidChange,
+            ProcessInfo.thermalStateDidChangeNotification,
+        ]
+        policyObservers = names.map { name in
+            nc.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.startIdleIfAllowed()
+                }
+            }
+        }
+        let motionObs = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: nil
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.startIdleIfAllowed()
+            }
+        }
+        policyObservers.append(motionObs)
+    }
+
     override func layout() {
         super.layout()
         let diameter = min(bounds.width, bounds.height)
-        layer?.cornerRadius = diameter / 2
+        layer?.cornerRadius = isFloating ? 0 : diameter / 2
         if diameter > 0 {
             let initialsSize = max(12, round(diameter * 0.38))
             if initials.font?.pointSize != initialsSize {
@@ -102,6 +309,7 @@ final class AvatarView: NSView {
         CATransaction.setDisableActions(true)
         gradient.frame = bounds
         picture.frame = bounds
+        videoLayer.frame = bounds
         CATransaction.commit()
         let height = ceil(initials.intrinsicContentSize.height)
         initials.frame = CGRect(x: 0, y: (bounds.height - height) / 2, width: bounds.width, height: height)

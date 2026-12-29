@@ -1,34 +1,127 @@
+import Chatmail
 import Foundation
 import Observation
 
-/// Tracks the highest-revision validated `bot-avatar` v1 archive per `(accountId, chatId)`.
+/// Tracks the highest-revision validated `bot-avatar` v1 archive per `(accountId, chatId)`,
+/// plus a per-profile on-disk cache (`Caches/bot-avatars/<accountId>/`) for zero-flicker chat list posters and idle playback.
 @MainActor @Observable final class BotAvatarStore {
+    struct CachedChatListAvatar: Sendable, Equatable {
+        let rev: Int
+        let presentation: BotAvatarManifest.Presentation
+        let posterURL: URL
+        let idleVideoURL: URL?
+    }
+
     static let shared = BotAvatarStore()
 
     private static let maxCachedAvatars = 8
     private static let maxTotalDecodedBytes = 32 * 1024 * 1024
 
+    private let cacheRoot: URL
     private var avatars: [PresenceStore.ChatKey: BotAvatar] = [:]
+    private var persistedByChat: [PresenceStore.ChatKey: CachedChatListAvatar] = [:]
+    @ObservationIgnored private var hydratedAccounts: Set<Int> = []
     @ObservationIgnored private var messageIdByChat: [PresenceStore.ChatKey: Int] = [:]
     @ObservationIgnored private var accessOrder: [PresenceStore.ChatKey] = []
     @ObservationIgnored private var inspectedMessages: Set<WebxdcStore.Key> = []
     @ObservationIgnored private var inFlight: [WebxdcStore.Key: Task<BotAvatar?, Never>] = [:]
     @ObservationIgnored private var accountGenerations: [Int: Int] = [:]
+    @ObservationIgnored private var scannedChats: Set<PresenceStore.ChatKey> = []
 
-    private init() {}
+    init(cacheRoot: URL? = nil) {
+        if let cacheRoot {
+            self.cacheRoot = cacheRoot
+        } else {
+            let base =
+                FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory
+            self.cacheRoot = base.appendingPathComponent("bot-avatars", isDirectory: true)
+        }
+    }
 
     func avatar(accountId: Int, chatId: Int) -> BotAvatar? {
         avatars[PresenceStore.ChatKey(accountId: accountId, chatId: chatId)]
     }
 
+    /// Synchronous frame-0 lookup for chat list rows: hydrates the account's cache folder once if needed,
+    /// then returns the persisted poster + optional idle video URL without any async hop.
+    func chatListAvatar(accountId: Int, chatId: Int) -> CachedChatListAvatar? {
+        if !hydratedAccounts.contains(accountId) {
+            hydrateFromDisk(accountId: accountId)
+        }
+        let key = PresenceStore.ChatKey(accountId: accountId, chatId: chatId)
+        if let live = avatars[key], let posterURL = live.posterURL {
+            return CachedChatListAvatar(
+                rev: live.rev,
+                presentation: live.presentation,
+                posterURL: posterURL,
+                idleVideoURL: live.idleVideoURL
+            )
+        }
+        guard let cached = persistedByChat[key] else { return nil }
+        // Caches/ may be purged by the OS; gracefully fall back to the default avatar if gone.
+        guard FileManager.default.fileExists(atPath: cached.posterURL.path) else {
+            persistedByChat.removeValue(forKey: key)
+            return nil
+        }
+        return cached
+    }
+
+    /// Reads `Caches/bot-avatars/<accountId>/` synchronously on startup so the first chat-list frame has transparent posters.
+    func hydrateFromDisk(accountId: Int) {
+        hydratedAccounts.insert(accountId)
+        let accountDir = cacheRoot.appendingPathComponent("\(accountId)", isDirectory: true)
+        let fm = FileManager.default
+        guard
+            let folders = try? fm.contentsOfDirectory(
+                at: accountDir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+        else { return }
+
+        for folder in folders {
+            // Folder format: <chatId>-<messageId>-rev<rev>
+            let parts = folder.lastPathComponent.split(separator: "-")
+            guard parts.count >= 3, let chatId = Int(parts[0]) else { continue }
+            let posterURL = folder.appendingPathComponent("poster.png")
+            let metaURL = folder.appendingPathComponent("meta.json")
+            guard fm.fileExists(atPath: posterURL.path),
+                let metaData = try? Data(contentsOf: metaURL),
+                let meta = try? JSONDecoder().decode(PersistedBotAvatarMeta.self, from: metaData)
+            else { continue }
+
+            var idleURL: URL? = nil
+            if let idleFile = meta.idleVideoFile {
+                let candidate = folder.appendingPathComponent(idleFile)
+                if fm.fileExists(atPath: candidate.path) {
+                    idleURL = candidate
+                }
+            }
+
+            let key = PresenceStore.ChatKey(accountId: accountId, chatId: chatId)
+            if let existing = persistedByChat[key], meta.rev <= existing.rev {
+                continue
+            }
+            persistedByChat[key] = CachedChatListAvatar(
+                rev: meta.rev,
+                presentation: meta.presentation,
+                posterURL: posterURL,
+                idleVideoURL: idleURL
+            )
+        }
+    }
+
     func forget(accountId: Int) {
         accountGenerations[accountId, default: 0] += 1
         avatars = avatars.filter { $0.key.accountId != accountId }
+        persistedByChat = persistedByChat.filter { $0.key.accountId != accountId }
+        hydratedAccounts.remove(accountId)
+        scannedChats = scannedChats.filter { $0.accountId != accountId }
         messageIdByChat = messageIdByChat.filter { $0.key.accountId != accountId }
         accessOrder.removeAll { $0.accountId == accountId }
         inspectedMessages = inspectedMessages.filter { $0.accountId != accountId }
         for (key, task) in inFlight where key.accountId == accountId { task.cancel() }
         inFlight = inFlight.filter { $0.key.accountId != accountId }
+        let accountDir = cacheRoot.appendingPathComponent("\(accountId)", isDirectory: true)
+        try? FileManager.default.removeItem(at: accountDir)
     }
 
     private func evictIfNeeded(keeping protectedKey: PresenceStore.ChatKey) {
@@ -43,6 +136,24 @@ import Observation
             if let oldMsgId = messageIdByChat.removeValue(forKey: oldest) {
                 inspectedMessages.remove(WebxdcStore.Key(accountId: oldest.accountId, messageId: oldMsgId))
             }
+        }
+    }
+
+    private func cacheDirectory(accountId: Int, chatId: Int, messageId: Int, rev: Int) -> URL {
+        cacheRoot
+            .appendingPathComponent("\(accountId)", isDirectory: true)
+            .appendingPathComponent("\(chatId)-\(messageId)-rev\(rev)", isDirectory: true)
+    }
+
+    private func pruneOlderCachedFolders(accountId: Int, chatId: Int, keepingFolderName: String) {
+        let accountDir = cacheRoot.appendingPathComponent("\(accountId)", isDirectory: true)
+        let prefix = "\(chatId)-"
+        guard
+            let folders = try? FileManager.default.contentsOfDirectory(
+                at: accountDir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+        else { return }
+        for folder in folders where folder.lastPathComponent.hasPrefix(prefix) && folder.lastPathComponent != keepingFolderName {
+            try? FileManager.default.removeItem(at: folder)
         }
     }
 
@@ -69,8 +180,12 @@ import Observation
             task = existing
         } else {
             let keyPrefix = "bot-avatar:\(accountId):\(chatId):\(messageId)"
+            let stagingTarget =
+                cacheRoot
+                .appendingPathComponent("\(accountId)", isDirectory: true)
+                .appendingPathComponent("\(chatId)-\(messageId)-rev0", isDirectory: true)
             let created = Task {
-                await BotAvatarLoader.load(file: file, keyPrefix: keyPrefix)
+                await BotAvatarLoader.load(file: file, keyPrefix: keyPrefix, cacheDirectory: stagingTarget)
             }
             inFlight[msgKey] = created
             task = created
@@ -93,11 +208,112 @@ import Observation
         if let existing = avatars[chatKey], loaded.rev <= existing.rev {
             return
         }
-        avatars[chatKey] = loaded
+
+        // Rename cache folder to include actual `rev` and prune older revisions for this chat.
+        var finalAvatar = loaded
+        if let oldPosterURL = loaded.posterURL {
+            let oldDir = oldPosterURL.deletingLastPathComponent()
+            let finalDir = cacheDirectory(accountId: accountId, chatId: chatId, messageId: messageId, rev: loaded.rev)
+            let fm = FileManager.default
+            if oldDir != finalDir {
+                try? fm.removeItem(at: finalDir)
+                if (try? fm.moveItem(at: oldDir, to: finalDir)) != nil {
+                    var remappedStates: [PresenceKind: BotAvatar.StateClip] = [:]
+                    for (kind, clip) in loaded.states {
+                        if case .video(let url) = clip.media {
+                            let newURL = finalDir.appendingPathComponent(url.lastPathComponent)
+                            remappedStates[kind] = BotAvatar.StateClip(
+                                media: .video(newURL), loop: clip.loop, cacheKey: clip.cacheKey)
+                        } else {
+                            remappedStates[kind] = clip
+                        }
+                    }
+                    finalAvatar = BotAvatar(
+                        rev: loaded.rev,
+                        presentation: loaded.presentation,
+                        posterImage: loaded.posterImage,
+                        posterURL: finalDir.appendingPathComponent("poster.png"),
+                        states: remappedStates,
+                        estimatedDecodedBytes: loaded.estimatedDecodedBytes
+                    )
+                }
+            }
+            if let keptPoster = finalAvatar.posterURL {
+                let keptDirName = keptPoster.deletingLastPathComponent().lastPathComponent
+                pruneOlderCachedFolders(accountId: accountId, chatId: chatId, keepingFolderName: keptDirName)
+                persistedByChat[chatKey] = CachedChatListAvatar(
+                    rev: finalAvatar.rev,
+                    presentation: finalAvatar.presentation,
+                    posterURL: keptPoster,
+                    idleVideoURL: finalAvatar.idleVideoURL
+                )
+            }
+        }
+
+        avatars[chatKey] = finalAvatar
         messageIdByChat[chatKey] = messageId
         accessOrder.removeAll { $0 == chatKey }
         accessOrder.append(chatKey)
         evictIfNeeded(keeping: chatKey)
         PresenceStore.shared.markNativeSupported(accountId: accountId, chatId: chatId)
+    }
+
+    /// Bounded background scan of already-downloaded `.avatar.xdc` packs in unopened 1:1 bot chats
+    /// so transparent posters appear in the chat list without ever triggering network downloads.
+    func scanDownloadedBotAvatars(accountId: Int, chatIds: [Int], client: any CoreClient) async {
+        if !hydratedAccounts.contains(accountId) {
+            hydrateFromDisk(accountId: accountId)
+        }
+        let startedGen = accountGenerations[accountId] ?? 0
+        let pending = chatIds.filter { chatId in
+            let key = PresenceStore.ChatKey(accountId: accountId, chatId: chatId)
+            return !scannedChats.contains(key) && persistedByChat[key] == nil && avatars[key] == nil
+        }
+        guard !pending.isEmpty else { return }
+
+        for chatId in pending.prefix(12) {
+            guard !Task.isCancelled, (accountGenerations[accountId] ?? 0) == startedGen else { return }
+            let key = PresenceStore.ChatKey(accountId: accountId, chatId: chatId)
+            scannedChats.insert(key)
+
+            guard let chat = try? await client.getBasicChatInfo(accountId: accountId, chatId: chatId),
+                chat.chatType == "Single", !chat.isSelfTalk, !chat.isDeviceChat,
+                let contactIds = try? await client.request("get_chat_contacts", [accountId, chatId], as: [Int].self),
+                let peerId = contactIds.first(where: { $0 != 1 }),
+                let peer = try? await client.peerContact(accountId: accountId, contactId: peerId),
+                peer.isBot
+            else { continue }
+
+            guard
+                let webxdcIds = try? await client.request(
+                    "get_chat_media", [accountId, chatId, "Webxdc", nil as String?, nil as String?], as: [Int].self),
+                !webxdcIds.isEmpty
+            else { continue }
+
+            let recentIds = Array(webxdcIds.suffix(12))
+            guard let byId = try? await client.getMessages(accountId: accountId, messageIds: recentIds) else {
+                continue
+            }
+            for id in recentIds.reversed() {
+                guard case .message(let msg) = byId[id],
+                    !msg.isOutgoing,
+                    msg.viewType == "Webxdc",
+                    (msg.downloadState ?? "Done") == "Done",
+                    let file = msg.file,
+                    msg.fileName?.lowercased().hasSuffix(".avatar.xdc") == true,
+                    FileManager.default.fileExists(atPath: file)
+                else { continue }
+                await ingest(
+                    accountId: accountId,
+                    chatId: chatId,
+                    messageId: msg.id,
+                    file: file,
+                    isOutgoing: false,
+                    isOneToOne: true,
+                    isPeerBot: true
+                )
+                if persistedByChat[key] != nil { break }
+            }
+        }
     }
 }

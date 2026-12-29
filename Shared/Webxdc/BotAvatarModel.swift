@@ -1,22 +1,44 @@
+import AVFoundation
 import CoreGraphics
+import CoreMedia
 import Foundation
 import ImageIO
+import UniformTypeIdentifiers
 
 /// Validated `avatar.json` manifest from a `webxdc-native` `bot-avatar` v1 `.avatar.xdc` pack.
 struct BotAvatarManifest: Sendable, Equatable {
+    enum Presentation: String, Sendable, Equatable, Codable {
+        case floating
+        case circle
+    }
+
     struct StateSpec: Sendable, Equatable {
         let file: String
+        let fallback: String?
         let loop: Bool
+
+        init(file: String, fallback: String? = nil, loop: Bool) {
+            self.file = file
+            self.fallback = fallback
+            self.loop = loop
+        }
+
+        nonisolated var usesVideo: Bool {
+            BotAvatarManifest.isVideoFilename(file) || fallback.map(BotAvatarManifest.isVideoFilename) == true
+        }
     }
 
     nonisolated static let filePath = "avatar.json"
     nonisolated static let maxManifestBytes = 8_192
     nonisolated static let maxStates = 8
     nonisolated static let maxLottieBytes = 256 * 1024
+    nonisolated static let maxVideoBytes = 1_536 * 1024
+    nonisolated static let maxVideoDuration: TimeInterval = 12.0
     nonisolated static let maxStateFrames = 32
     nonisolated static let maxPosterBytes = 512 * 1024
     nonisolated static let maxPosterSide = 512
     nonisolated static let maxArchiveBytes = 1024 * 1024
+    nonisolated static let maxVideoArchiveBytes = 8 * 1024 * 1024
 
     nonisolated static let allowedStates: Set<PresenceKind> = [
         .idle, .thinking, .searching, .working, .waitingForUser, .speaking, .done, .error,
@@ -24,16 +46,29 @@ struct BotAvatarManifest: Sendable, Equatable {
 
     let rev: Int
     let poster: String
+    let flat: String?
+    let presentation: Presentation
     let states: [PresenceKind: StateSpec]
+
+    nonisolated var hasVideoStates: Bool {
+        states.values.contains { $0.usesVideo }
+    }
+
+    nonisolated var effectiveMaxArchiveBytes: Int {
+        hasVideoStates ? Self.maxVideoArchiveBytes : Self.maxArchiveBytes
+    }
 
     private struct RawManifest: Decodable {
         struct RawState: Decodable {
             let file: String
+            let fallback: String?
             let loop: Bool
         }
         let v: Int
         let rev: Int
         let poster: String
+        let flat: String?
+        let presentation: String?
         let states: [String: RawState]
     }
 
@@ -46,15 +81,41 @@ struct BotAvatarManifest: Sendable, Equatable {
             (1...maxStates).contains(raw.states.count)
         else { return nil }
 
+        if let flat = raw.flat, !isSafeFilename(flat, extensions: [".png", ".webp"]) {
+            return nil
+        }
+
+        let presentation: Presentation
+        if let rawPresentation = raw.presentation {
+            guard let parsed = Presentation(rawValue: rawPresentation) else { return nil }
+            presentation = parsed
+        } else {
+            presentation = .circle
+        }
+
+        let stateExtensions = [".tgs", ".json", ".webp", ".png", ".mov", ".webm"]
         var parsedStates: [PresenceKind: StateSpec] = [:]
         for (key, value) in raw.states {
             guard let kind = PresenceKind(rawValue: key),
                 allowedStates.contains(kind),
-                isSafeFilename(value.file, extensions: [".tgs", ".json", ".webp", ".png"])
+                isSafeFilename(value.file, extensions: stateExtensions)
             else { return nil }
-            parsedStates[kind] = StateSpec(file: value.file, loop: value.loop)
+            if let fallback = value.fallback, !isSafeFilename(fallback, extensions: stateExtensions) {
+                return nil
+            }
+            parsedStates[kind] = StateSpec(file: value.file, fallback: value.fallback, loop: value.loop)
         }
-        return BotAvatarManifest(rev: raw.rev, poster: raw.poster, states: parsedStates)
+        return BotAvatarManifest(
+            rev: raw.rev,
+            poster: raw.poster,
+            flat: raw.flat,
+            presentation: presentation,
+            states: parsedStates
+        )
+    }
+
+    nonisolated static func isVideoFilename(_ name: String) -> Bool {
+        name.hasSuffix(".mov") || name.hasSuffix(".webm")
     }
 
     nonisolated static func isSafeFilename(_ name: String, extensions: [String]) -> Bool {
@@ -73,7 +134,7 @@ struct BotAvatarManifest: Sendable, Equatable {
     }
 }
 
-/// Validated, unpacked `bot-avatar` v1 pack ready to render in the chat header.
+/// Validated, unpacked `bot-avatar` v1 pack ready to render in the chat header, chat list, and profile.
 struct BotAvatar: Sendable {
     struct AnimatedFrame: Sendable {
         let image: CGImage
@@ -83,6 +144,7 @@ struct BotAvatar: Sendable {
     enum Media: Sendable {
         case lottie(LottieSticker.Animation)
         case frames([AnimatedFrame])
+        case video(URL)
     }
 
     struct StateClip: Sendable {
@@ -92,9 +154,16 @@ struct BotAvatar: Sendable {
     }
 
     let rev: Int
+    let presentation: BotAvatarManifest.Presentation
     let posterImage: CGImage
+    let posterURL: URL?
     let states: [PresenceKind: StateClip]
     let estimatedDecodedBytes: Int
+
+    nonisolated var idleVideoURL: URL? {
+        guard let idle = states[.idle], case .video(let url) = idle.media else { return nil }
+        return url
+    }
 
     func clip(for kind: PresenceKind) -> StateClip? {
         if let exact = states[kind] { return exact }
@@ -103,30 +172,245 @@ struct BotAvatar: Sendable {
     }
 }
 
+/// Persisted lightweight metadata written beside `poster.png` and extracted `.mov` clips for instant frame-0 startup.
+struct PersistedBotAvatarMeta: Codable, Sendable, Equatable {
+    let rev: Int
+    let presentation: BotAvatarManifest.Presentation
+    let idleVideoFile: String?
+}
+
 /// Validates and loads `.avatar.xdc` archives off the main actor.
 enum BotAvatarLoader {
     private nonisolated static let allowedPosterTypes: Set<String> = [
         "public.png",
         "org.webmproject.webp",
     ]
+    private nonisolated static let maxAvatarDecodedBytes = 16 * 1024 * 1024
 
-    @concurrent nonisolated static func load(file: String, keyPrefix: String) async -> BotAvatar? {
+    @concurrent nonisolated static func load(
+        file: String,
+        keyPrefix: String,
+        cacheDirectory: URL? = nil
+    ) async -> BotAvatar? {
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: file), options: .alwaysMapped) else { return nil }
-        return parse(archiveData: data, keyPrefix: keyPrefix)
+        return await parseAsync(archiveData: data, keyPrefix: keyPrefix, cacheDirectory: cacheDirectory)
     }
 
+    /// Synchronous parser for Lottie and image-only packs (used by existing unit tests and non-video archives).
     nonisolated static func parse(archiveData: Data, keyPrefix: String) -> BotAvatar? {
-        guard archiveData.count <= BotAvatarManifest.maxArchiveBytes,
+        guard let prepared = prepareArchive(archiveData) else { return nil }
+        guard !prepared.manifest.hasVideoStates else { return nil }
+        return parseNonVideoStates(prepared: prepared, keyPrefix: keyPrefix, posterURL: nil)
+    }
+
+    /// Full async parser supporting Lottie, WebP/PNG, and hardware-decoded HEVC+Alpha `.mov` packs with disk caching.
+    @concurrent nonisolated static func parseAsync(
+        archiveData: Data,
+        keyPrefix: String,
+        cacheDirectory: URL? = nil
+    ) async -> BotAvatar? {
+        guard let prepared = prepareArchive(archiveData) else { return nil }
+        let manifest = prepared.manifest
+        let archive = prepared.archive
+        let posterImage = prepared.posterImage
+
+        guard manifest.hasVideoStates else {
+            var posterURL: URL? = nil
+            if let cacheDirectory {
+                posterURL = persistPosterOnly(
+                    posterImage: posterImage,
+                    manifest: manifest,
+                    destination: cacheDirectory
+                )
+            }
+            return parseNonVideoStates(prepared: prepared, keyPrefix: keyPrefix, posterURL: posterURL)
+        }
+
+        // Extract only manifest-referenced video files into a temp folder, validate each via AVURLAsset,
+        // then atomically move to `cacheDirectory` (prevents zip-slip and partial writes).
+        let targetDir =
+            cacheDirectory
+            ?? FileManager.default.temporaryDirectory
+            .appendingPathComponent("digues-bot-avatar-\(UUID().uuidString)", isDirectory: true)
+        let stagingDir = targetDir.deletingLastPathComponent()
+            .appendingPathComponent(".staging-\(UUID().uuidString)", isDirectory: true)
+
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+        } catch {
+            return nil
+        }
+
+        var succeeded = false
+        defer {
+            if !succeeded {
+                try? fm.removeItem(at: stagingDir)
+            }
+        }
+
+        // Write downsampled 180px transparent poster.png for instant frame-0 chat list hydration.
+        let stagedPosterURL = stagingDir.appendingPathComponent("poster.png")
+        guard writePNG(posterImage, to: stagedPosterURL, maxSide: 180) else { return nil }
+
+        // Deduplicate video validation per filename.
+        var validatedMovFiles: Set<String> = []
+        var pendingClips: [(PresenceKind, String?, Bool)] = []
+
+        for (kind, spec) in manifest.states {
+            // Pick the Apple-playable .mov file between primary `file` and optional `fallback`.
+            let movName: String?
+            if spec.file.hasSuffix(".mov") {
+                movName = spec.file
+            } else if let fb = spec.fallback, fb.hasSuffix(".mov") {
+                movName = fb
+            } else {
+                movName = nil
+            }
+
+            // Validate sizes of both referenced entries even if Apple only plays `.mov`.
+            let primaryLimit =
+                BotAvatarManifest.isVideoFilename(spec.file)
+                ? BotAvatarManifest.maxVideoBytes : BotAvatarManifest.maxLottieBytes
+            guard let primaryEntry = archive.entries[spec.file],
+                primaryEntry.size > 0, primaryEntry.size <= primaryLimit
+            else { return nil }
+
+            if let fb = spec.fallback {
+                let fbLimit =
+                    BotAvatarManifest.isVideoFilename(fb)
+                    ? BotAvatarManifest.maxVideoBytes : BotAvatarManifest.maxLottieBytes
+                guard let fbEntry = archive.entries[fb],
+                    fbEntry.size > 0, fbEntry.size <= fbLimit
+                else { return nil }
+            }
+
+            if let movName {
+                if !validatedMovFiles.contains(movName) {
+                    guard let movData = archive.read(movName, limit: BotAvatarManifest.maxVideoBytes) else {
+                        return nil
+                    }
+                    let stagedMovURL = stagingDir.appendingPathComponent(movName)
+                    do {
+                        try movData.write(to: stagedMovURL, options: .atomic)
+                    } catch {
+                        return nil
+                    }
+                    guard await validateAlphaVideo(at: stagedMovURL) else { return nil }
+                    validatedMovFiles.insert(movName)
+                }
+                pendingClips.append((kind, movName, spec.loop))
+            } else {
+                // WebM-only state on Apple platforms falls back cleanly to static poster per spec.
+                pendingClips.append((kind, nil, spec.loop))
+            }
+        }
+
+        let idleMovName = pendingClips.first(where: { $0.0 == .idle })?.1
+        let meta = PersistedBotAvatarMeta(
+            rev: manifest.rev,
+            presentation: manifest.presentation,
+            idleVideoFile: idleMovName
+        )
+        if let metaData = try? JSONEncoder().encode(meta) {
+            try? metaData.write(to: stagingDir.appendingPathComponent("meta.json"), options: .atomic)
+        }
+
+        // Atomic install into final cache directory.
+        let finalDir: URL
+        if fm.fileExists(atPath: targetDir.path) {
+            try? fm.removeItem(at: targetDir)
+        }
+        do {
+            try fm.createDirectory(at: targetDir.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.moveItem(at: stagingDir, to: targetDir)
+            finalDir = targetDir
+            succeeded = true
+        } catch {
+            return nil
+        }
+
+        var clips: [PresenceKind: BotAvatar.StateClip] = [:]
+        for (kind, movName, loop) in pendingClips {
+            if let movName {
+                let url = finalDir.appendingPathComponent(movName)
+                clips[kind] = BotAvatar.StateClip(
+                    media: .video(url),
+                    loop: loop,
+                    cacheKey: "\(keyPrefix)#rev\(manifest.rev)#\(movName)"
+                )
+            } else {
+                clips[kind] = BotAvatar.StateClip(
+                    media: .frames([BotAvatar.AnimatedFrame(image: posterImage, duration: 1.0)]),
+                    loop: loop,
+                    cacheKey: "\(keyPrefix)#rev\(manifest.rev)#poster"
+                )
+            }
+        }
+
+        let decodedBytes = posterImage.bytesPerRow * posterImage.height
+        return BotAvatar(
+            rev: manifest.rev,
+            presentation: manifest.presentation,
+            posterImage: posterImage,
+            posterURL: finalDir.appendingPathComponent("poster.png"),
+            states: clips,
+            estimatedDecodedBytes: decodedBytes
+        )
+    }
+
+    /// Validates an extracted `.mov` clip: HEVC (`hvc1`), alpha channel present, NO audio track,
+    /// dimensions <= 512x512, and duration > 0 && <= 12s.
+    @concurrent nonisolated static func validateAlphaVideo(at url: URL) async -> Bool {
+        let asset = AVURLAsset(url: url)
+        do {
+            let duration = try await asset.load(.duration)
+            let seconds = CMTimeGetSeconds(duration)
+            guard seconds.isFinite, seconds > 0, seconds <= BotAvatarManifest.maxVideoDuration else {
+                return false
+            }
+
+            // Strictly reject any clip carrying an audio track so playback never interrupts user music/calls.
+            let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+            guard audioTracks.isEmpty else { return false }
+
+            let videoTracks = try await asset.loadTracks(withMediaType: .video)
+            guard let track = videoTracks.first else { return false }
+
+            let naturalSize = try await track.load(.naturalSize)
+            let transform = try await track.load(.preferredTransform)
+            let transformed = naturalSize.applying(transform)
+            let width = Int(abs(transformed.width).rounded())
+            let height = Int(abs(transformed.height).rounded())
+            guard width > 0, height > 0,
+                width <= BotAvatarManifest.maxPosterSide,
+                height <= BotAvatarManifest.maxPosterSide
+            else { return false }
+
+            let formatDescriptions = try await track.load(.formatDescriptions)
+            guard let desc = formatDescriptions.first else { return false }
+            let codec = CMFormatDescriptionGetMediaSubType(desc)
+            guard codec == kCMVideoCodecType_HEVC else { return false }
+
+            let hasAlpha =
+                (CMFormatDescriptionGetExtension(
+                    desc, extensionKey: kCMFormatDescriptionExtension_ContainsAlphaChannel) as? Bool) == true
+            return hasAlpha
+        } catch {
+            return false
+        }
+    }
+
+    private struct PreparedArchive {
+        let archive: StickerPackArchive
+        let manifest: BotAvatarManifest
+        let posterImage: CGImage
+    }
+
+    private nonisolated static func prepareArchive(_ archiveData: Data) -> PreparedArchive? {
+        guard archiveData.count <= BotAvatarManifest.maxVideoArchiveBytes,
             let archive = StickerPackArchive(archiveData)
         else { return nil }
-
-        // Check total uncompressed archive size and path safety before unpacking any entry.
-        var totalUncompressed = 0
-        for (name, entry) in archive.entries {
-            if name.contains("..") || name.hasPrefix("/") || name.contains("\\") { return nil }
-            totalUncompressed += entry.size
-            if totalUncompressed > BotAvatarManifest.maxArchiveBytes { return nil }
-        }
 
         guard let native = WebxdcNativeManifest.read(from: archive),
             WebxdcNativeType.resolve(native) == .botAvatarV1,
@@ -134,14 +418,43 @@ enum BotAvatarLoader {
             let manifest = BotAvatarManifest.parse(avatarData)
         else { return nil }
 
+        let archiveCap = manifest.effectiveMaxArchiveBytes
+        guard archiveData.count <= archiveCap else { return nil }
+
+        // Check total uncompressed archive size and path safety before unpacking any entry.
+        var totalUncompressed = 0
+        for (name, entry) in archive.entries {
+            if name.contains("..") || name.hasPrefix("/") || name.contains("\\") { return nil }
+            totalUncompressed += entry.size
+            if totalUncompressed > archiveCap { return nil }
+        }
+
         guard let posterData = archive.read(manifest.poster, limit: BotAvatarManifest.maxPosterBytes),
             let posterImage = decodeValidPosterImage(posterData)
         else { return nil }
 
+        // Validate optional `flat` image under the same trust and size rules as `poster`.
+        if let flat = manifest.flat {
+            guard let flatData = archive.read(flat, limit: BotAvatarManifest.maxPosterBytes),
+                decodeValidPosterImage(flatData) != nil
+            else { return nil }
+        }
+
+        return PreparedArchive(archive: archive, manifest: manifest, posterImage: posterImage)
+    }
+
+    private nonisolated static func parseNonVideoStates(
+        prepared: PreparedArchive,
+        keyPrefix: String,
+        posterURL: URL?
+    ) -> BotAvatar? {
+        let manifest = prepared.manifest
+        let archive = prepared.archive
+        let posterImage = prepared.posterImage
+
         var clips: [PresenceKind: BotAvatar.StateClip] = [:]
         var decodedByFile: [String: BotAvatar.Media] = [:]
         var decodedBytes = posterImage.bytesPerRow * posterImage.height
-        let maxAvatarDecodedBytes = 16 * 1024 * 1024
         for (kind, spec) in manifest.states {
             let media: BotAvatar.Media
             if let reused = decodedByFile[spec.file] {
@@ -177,7 +490,75 @@ enum BotAvatarLoader {
         }
 
         return BotAvatar(
-            rev: manifest.rev, posterImage: posterImage, states: clips, estimatedDecodedBytes: decodedBytes)
+            rev: manifest.rev,
+            presentation: manifest.presentation,
+            posterImage: posterImage,
+            posterURL: posterURL,
+            states: clips,
+            estimatedDecodedBytes: decodedBytes
+        )
+    }
+
+    private nonisolated static func persistPosterOnly(
+        posterImage: CGImage,
+        manifest: BotAvatarManifest,
+        destination: URL
+    ) -> URL? {
+        let fm = FileManager.default
+        let staging = destination.deletingLastPathComponent()
+            .appendingPathComponent(".staging-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+            let stagedPoster = staging.appendingPathComponent("poster.png")
+            guard writePNG(posterImage, to: stagedPoster, maxSide: 180) else {
+                try? fm.removeItem(at: staging)
+                return nil
+            }
+            let meta = PersistedBotAvatarMeta(rev: manifest.rev, presentation: manifest.presentation, idleVideoFile: nil)
+            if let data = try? JSONEncoder().encode(meta) {
+                try? data.write(to: staging.appendingPathComponent("meta.json"), options: .atomic)
+            }
+            if fm.fileExists(atPath: destination.path) {
+                try? fm.removeItem(at: destination)
+            }
+            try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.moveItem(at: staging, to: destination)
+            return destination.appendingPathComponent("poster.png")
+        } catch {
+            try? fm.removeItem(at: staging)
+            return nil
+        }
+    }
+
+    private nonisolated static func writePNG(_ image: CGImage, to url: URL, maxSide: Int) -> Bool {
+        let target: CGImage
+        if image.width > maxSide || image.height > maxSide {
+            let scale = min(CGFloat(maxSide) / CGFloat(image.width), CGFloat(maxSide) / CGFloat(image.height))
+            let w = max(1, Int((CGFloat(image.width) * scale).rounded()))
+            let h = max(1, Int((CGFloat(image.height) * scale).rounded()))
+            if let ctx = CGContext(
+                data: nil,
+                width: w,
+                height: h,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) {
+                ctx.interpolationQuality = .high
+                ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+                target = ctx.makeImage() ?? image
+            } else {
+                target = image
+            }
+        } else {
+            target = image
+        }
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
+            return false
+        }
+        CGImageDestinationAddImage(dest, target, nil)
+        return CGImageDestinationFinalize(dest)
     }
 
     private nonisolated static func decodeValidPosterImage(_ data: Data) -> CGImage? {

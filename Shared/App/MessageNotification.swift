@@ -318,8 +318,16 @@ struct PushBanner {
 }
 
 extension ChatMessage {
-    /// Matches `BotAvatarManifest.maxArchiveBytes` (1 MiB) so the notification extension shares the same bound.
+    /// Matches `BotAvatarManifest.maxArchiveBytes` (1 MiB) for general silent packs.
     nonisolated static let maxSilentNativeAppBytes = 1_048_576
+    /// Matches `BotAvatarManifest.maxVideoArchiveBytes` (8 MiB) for alpha-video `.avatar.xdc` packs only.
+    nonisolated static let maxSilentAvatarPackBytes = 8 * 1024 * 1024
+
+    /// True when the filename or manifest display name identifies a `bot-avatar` pack.
+    nonisolated var isSilentAvatarPackName: Bool {
+        guard let lower = fileName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return false }
+        return lower.hasSuffix(".avatar.xdc") || lower == "bot avatar"
+    }
 
     /// Known manifest display names and archive suffixes for silent `webxdc-native` bot packs.
     nonisolated var hasSilentNativeAppName: Bool {
@@ -332,13 +340,15 @@ extension ChatMessage {
     /// `downloadState != "Done"`, `text` ending in `" [Mini App – <size>]"`) and a Post-Message.
     /// Until downloaded, Webxdc pre-messages carry the manifest display name (e.g. "Bot Avatar") instead of
     /// the `.xdc` filename, so detect incoming small Mini App pre-messages before `showingPendingAttachment()`.
-    /// shortcut: hides captionless bot Mini Apps <= 1 MiB while Available/InProgress until auto-download completes;
-    /// Failed downloads stay hidden only when their filename/manifest name matches a known silent pack.
+    /// shortcut: hides captionless bot Mini Apps <= 1 MiB (or <= 8 MiB specifically for named `.avatar.xdc` / "Bot Avatar"
+    /// packs) while Available/InProgress until auto-download completes; Failed downloads stay hidden only when their
+    /// filename/manifest name matches a known silent pack.
     nonisolated var isPendingWebxdcPreMessage: Bool {
         let state = downloadState ?? "Done"
+        let byteLimit = isSilentAvatarPackName ? Self.maxSilentAvatarPackBytes : Self.maxSilentNativeAppBytes
         guard !isOutgoing,
             ["Available", "InProgress", "Failure"].contains(state),
-            let bytes = fileBytes, bytes > 0, bytes <= Self.maxSilentNativeAppBytes
+            let bytes = fileBytes, bytes > 0, bytes <= byteLimit
         else { return false }
         if state == "Failure", !hasSilentNativeAppName { return false }
         if let lower = fileName?.lowercased(),

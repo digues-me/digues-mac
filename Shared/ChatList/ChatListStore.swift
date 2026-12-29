@@ -272,6 +272,14 @@ final class ChatListStore {
             }
             isLoaded = true
             error = nil
+            let scanIds = chats.compactMap(\.chat).filter { !$0.isSelfTalk && !$0.isDeviceTalk }.map(\.id)
+            if !scanIds.isEmpty {
+                let acct = accountId
+                let rpc = client
+                Task { @MainActor in
+                    await BotAvatarStore.shared.scanDownloadedBotAvatars(accountId: acct, chatIds: scanIds, client: rpc)
+                }
+            }
         } catch {
             guard edit == edits else { return }
             self.error = error.localizedDescription
