@@ -20,7 +20,6 @@ final class PeerInfoViewController: NSViewController {
     private var selectedPane: PeerInfoPane?
     private var togglingLiveStatus = false
     private var hasPeerLiveStatusAnchor = false
-    private var hasClearableHistory = true
 
     var onReady: (() -> Void)?
     var onCall: ((ChatInfo, Bool) -> Void)?
@@ -393,13 +392,8 @@ final class PeerInfoViewController: NSViewController {
                 await self.store.loadNow(isGroup: loadedChat.chatType == "Group")
                 let peerAnchor = await PresenceStore.shared.hasPeerLiveStatusAnchor(
                     accountId: self.accountId, chatId: self.chatId)
-                let clearable =
-                    (try? await WebxdcNativeStore.clearHistoryPlan(
-                        client: self.session.client, accountId: self.accountId, chatId: self.chatId
-                    ).deleteIds.isEmpty) != true
                 guard !Task.isCancelled else { return }
                 self.hasPeerLiveStatusAnchor = peerAnchor
-                self.hasClearableHistory = clearable
                 self.applyHeaderAndActions()
                 self.finishLoading()
             } catch {
@@ -1062,7 +1056,7 @@ final class PeerInfoViewController: NSViewController {
                 target: self, action: #selector(confirmLeaveGroup))
         }
         management.add(
-            String(localized: "Clear Messages"), symbol: "eraser", isEnabled: hasClearableHistory,
+            String(localized: "Clear Messages"), symbol: "eraser",
             target: self, action: #selector(confirmClearHistory))
         management.add(String(localized: "Delete Chat"), symbol: "trash", target: self, action: #selector(confirmDeleteChat))
     }

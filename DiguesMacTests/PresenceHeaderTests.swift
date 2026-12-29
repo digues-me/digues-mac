@@ -96,7 +96,9 @@ struct PresenceHeaderTests {
             .service(
                 id: 99, text: LivePresence.serviceText(isOutgoing: true, peerName: "Ada"),
                 systemImage: "dot.radiowaves.left.and.right"))
-        let layout = ChatRowLayout(entry: entry, width: 320, style: ChatRowStyle(), options: ChatRowOptions())
+        var liveOptions = ChatRowOptions()
+        liveOptions.isLiveStatusAnchor = true
+        let layout = ChatRowLayout(entry: entry, width: 320, style: ChatRowStyle(), options: liveOptions)
         let hasTarget = layout.targets.contains {
             if case .liveStatusSettings = $0.action { true } else { false }
         }

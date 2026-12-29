@@ -245,7 +245,7 @@ final class ChatListCellView: NSTableCellView, SidebarThemedCell {
     }
 
     private func cleanedSummaryText(_ item: ChatListItem) -> String {
-        let isOutgoing = (20...28).contains(item.summaryStatus)  // DC_STATE_OUT_*
+        let isOutgoing = (18...28).contains(item.summaryStatus)  // DC_STATE_OUT_*
         guard !isDraft, !isOutgoing else { return item.summaryText2 }
         let cleans = UserDefaults.standard.bool(forKey: PastedLinkCleaner.receivedKey)
         return PastedLinkCleaner.cleanedShown(item.summaryText2, enabled: cleans) ?? item.summaryText2
@@ -254,7 +254,7 @@ final class ChatListCellView: NSTableCellView, SidebarThemedCell {
     /// `/me waves` reads "Name waves". Core's prefix is "Me" for our own messages and empty for the peer's in a 1:1 chat.
     private var actionPreview: String? {
         guard let item, !isDraft else { return nil }
-        let isOutgoing = (20...28).contains(item.summaryStatus)  // DC_STATE_OUT_*
+        let isOutgoing = (18...28).contains(item.summaryStatus)  // DC_STATE_OUT_*
         let name = isOutgoing ? selfName ?? item.summaryText1 : item.summaryText1.isEmpty ? item.name : item.summaryText1
         return MessageMarkup.actionPreview(cleanedSummaryText(item), by: name)
     }

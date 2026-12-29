@@ -168,23 +168,53 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         guard store.chat?.chatType == "Single", store.chat?.isSelfTalk != true, store.chat?.isDeviceChat != true,
             store.peer?.isBot == true
         else { return }
-        let candidates = store.messages.filter {
-            !$0.isOutgoing && $0.viewType == "Webxdc" && ($0.downloadState ?? "Done") == "Done" && $0.file != nil
-                && !StickerPackInstall.isPack($0.fileName)
-        }
-        for message in candidates.suffix(12) {
-            guard !Task.isCancelled else { return }
-            let resolved = await WebxdcNativeStore.shared.load(
-                accountId: store.accountId, messageId: message.id, file: message.file)
-            switch resolved {
-            case .askV1:
-                await AskStore.shared.load(accountId: store.accountId, messageId: message.id)
-            case .botConfigV1:
-                await BotConfigStore.shared.load(
-                    accountId: store.accountId, chatId: store.chatId, messageId: message.id)
-            default:
-                break
+        let candidates: [(id: Int, file: String)] = Array(
+            store.messages.compactMap { message in
+                guard !message.isOutgoing, message.viewType == "Webxdc",
+                    (message.downloadState ?? "Done") == "Done",
+                    let file = message.file, !StickerPackInstall.isPack(message.fileName)
+                else { return nil }
+                return (message.id, file)
+            }.suffix(12))
+        guard !candidates.isEmpty else { return }
+        let accountId = store.accountId
+        let chatId = store.chatId
+        await withTaskGroup(of: Void.self) { group in
+            var next = 0
+            let limit = min(4, candidates.count)
+            while next < limit {
+                let candidate = candidates[next]
+                next += 1
+                group.addTask {
+                    await Self.warmNativeCard(
+                        accountId: accountId, chatId: chatId, messageId: candidate.id, file: candidate.file)
+                }
             }
+            while await group.next() != nil {
+                if next < candidates.count, !Task.isCancelled {
+                    let candidate = candidates[next]
+                    next += 1
+                    group.addTask {
+                        await Self.warmNativeCard(
+                            accountId: accountId, chatId: chatId, messageId: candidate.id, file: candidate.file)
+                    }
+                }
+            }
+        }
+    }
+
+    private static func warmNativeCard(accountId: Int, chatId: Int, messageId: Int, file: String) async {
+        guard !Task.isCancelled else { return }
+        let resolved = await WebxdcNativeStore.shared.load(
+            accountId: accountId, messageId: messageId, file: file)
+        guard !Task.isCancelled else { return }
+        switch resolved {
+        case .askV1:
+            await AskStore.shared.load(accountId: accountId, messageId: messageId)
+        case .botConfigV1:
+            await BotConfigStore.shared.load(accountId: accountId, chatId: chatId, messageId: messageId)
+        default:
+            break
         }
     }
 
@@ -551,6 +581,9 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
             if case .item(.message(_, _, _, _, let column, _, _, _, _)) = entry { group = column } else { group = false }
             let available = entry == .unread ? max(1, width - 20) : ChatRowLayout.textWidth(pane: width, group: group)
             var options = ChatRowOptions()
+            if case .item(.service(let id, _, _)) = entry {
+                options.isLiveStatusAnchor = store.isLiveStatusAnchor(messageId: id)
+            }
             if let message = entry.message {
                 if message.viewType == "Webxdc" {
                     let isPack = StickerPackInstall.isPack(message.fileName)

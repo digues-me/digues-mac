@@ -17,6 +17,7 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
     var presenceLoop: ObservationLoop?
     var presenceObservers: [NSObjectProtocol] = []
     var workspaceObservers: [NSObjectProtocol] = []
+    var lastPresenceSyncKey: PresenceSyncKey?
     var incomingChecks: [UUID: Task<Void, Never>] = [:]
     private var memberIds: [Int]?
     private var membersTask: Task<Void, Never>?
@@ -26,6 +27,7 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
     var botContactsTask: Task<Void, Never>?
     var botConfigDiscoverTask: Task<Void, Never>?
     var lastBotConfigDiscoverKey: String?
+    var lastBotCommandsKey: String?
     private let activity: ChatActivity
     private let activityChat: ChatActivity.Chat
     private var pendingIncoming: [Int] = []

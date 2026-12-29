@@ -19,6 +19,7 @@ final class BotHeaderAvatarView: NSView {
     private var accentColor: NSColor = .controlAccentColor
     private var finishedTerminalPresence: PresenceStore.ActivePresence?
     private var playbackTask: Task<Void, Never>?
+    private var terminalSettleTask: Task<Void, Never>?
     private var playingCacheKey: String?
     private var windowObserver: NSObjectProtocol?
     private var powerObserver: NSObjectProtocol?
@@ -76,6 +77,7 @@ final class BotHeaderAvatarView: NSView {
 
     isolated deinit {
         playbackTask?.cancel()
+        terminalSettleTask?.cancel()
         if let windowObserver { NotificationCenter.default.removeObserver(windowObserver) }
         if let powerObserver { NotificationCenter.default.removeObserver(powerObserver) }
         if let motionObserver { NSWorkspace.shared.notificationCenter.removeObserver(motionObserver) }
@@ -218,6 +220,7 @@ final class BotHeaderAvatarView: NSView {
             fallbackAvatar.isHidden = false
             updateBreathing(active: animate && isActiveBreathing)
         }
+        updateTerminalSettle(kind: kind, animate: animate)
 
         updateRingAppearance()
     }
@@ -327,30 +330,53 @@ final class BotHeaderAvatarView: NSView {
         playingCacheKey = nil
     }
 
+    private func updateTerminalSettle(kind: PresenceKind, animate: Bool) {
+        let needsStaticSettle = (!animate || avatar == nil) && (kind == .done || kind == .error)
+        guard needsStaticSettle, let targetPresence = presence else {
+            terminalSettleTask?.cancel()
+            terminalSettleTask = nil
+            return
+        }
+        guard terminalSettleTask == nil else { return }
+        terminalSettleTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(1.8))
+            } catch {
+                return
+            }
+            guard let self else { return }
+            self.terminalSettleTask = nil
+            self.handleNonLoopingFinished(for: targetPresence)
+        }
+    }
+
     private func updateBreathing(active: Bool) {
         guard active != isAnimatingBreathing else { return }
         isAnimatingBreathing = active
-        guard let avatarLayer = fallbackAvatar.layer else { return }
+        guard let hostLayer = clipView.layer else { return }
         if active {
-            let scale = CABasicAnimation(keyPath: "transform.scale")
-            scale.fromValue = 1.0
-            scale.toValue = 1.07
+            let cx = clipView.bounds.midX
+            let cy = clipView.bounds.midY
+            var scaled = CATransform3DMakeTranslation(cx, cy, 0)
+            scaled = CATransform3DScale(scaled, 1.07, 1.07, 1)
+            scaled = CATransform3DTranslate(scaled, -cx, -cy, 0)
+            let scale = CABasicAnimation(keyPath: "sublayerTransform")
+            scale.fromValue = CATransform3DIdentity
+            scale.toValue = scaled
             scale.duration = 0.95
             scale.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             scale.autoreverses = true
             scale.repeatCount = .infinity
-            avatarLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-            avatarLayer.position = CGPoint(x: clipView.bounds.midX, y: clipView.bounds.midY)
-            avatarLayer.add(scale, forKey: "botHeaderBreathing")
+            hostLayer.add(scale, forKey: "botHeaderBreathing")
         } else {
-            avatarLayer.removeAnimation(forKey: "botHeaderBreathing")
+            hostLayer.removeAnimation(forKey: "botHeaderBreathing")
         }
     }
 
     private func stopBreathing() {
         guard isAnimatingBreathing else { return }
         isAnimatingBreathing = false
-        fallbackAvatar.layer?.removeAnimation(forKey: "botHeaderBreathing")
+        clipView.layer?.removeAnimation(forKey: "botHeaderBreathing")
     }
 
     private func ringColor(for kind: PresenceKind) -> NSColor? {

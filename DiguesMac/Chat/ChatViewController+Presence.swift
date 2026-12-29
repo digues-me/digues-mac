@@ -2,6 +2,13 @@ import AppKit
 import Chatmail
 
 extension ChatViewController {
+    struct PresenceSyncKey: Equatable {
+        let lastMessageId: Int?
+        let pendingWebxdcIds: Set<Int>
+        let isPeerBot: Bool?
+        let canSend: Bool?
+    }
+
     func attachPresence() {
         PresenceStore.shared.attach(client: session.client, events: session.macEvents)
     }
@@ -17,7 +24,10 @@ extension ChatViewController {
         presenceObservers.append(
             appCenter.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) {
                 [weak self] _ in
-                MainActor.assumeIsolated { self?.leavePresence() }
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    PresenceStore.shared.publish(kind: .idle, accountId: self.store.accountId, chatId: self.store.chatId)
+                }
             })
         presenceObservers.append(
             appCenter.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) {
@@ -33,6 +43,15 @@ extension ChatViewController {
             ) { [weak self] _ in
                 MainActor.assumeIsolated { self?.leavePresence() }
             })
+        workspaceObservers.append(
+            NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.isChatActiveForPresence else { return }
+                    self.syncPresenceChannels(force: true)
+                }
+            })
     }
 
     func stopPresenceObservation() {
@@ -47,11 +66,18 @@ extension ChatViewController {
         leavePresence()
     }
 
-    func syncPresenceChannels() {
+    func syncPresenceChannels(force: Bool = false) {
         guard isChatActiveForPresence else { return }
         let isSingle = store.chat?.chatType == "Single"
         let isAccepted = store.chat?.isContactRequest != true && store.chat?.canSend == true
         guard isSingle, isAccepted else { return }
+        let key = PresenceSyncKey(
+            lastMessageId: store.messages.last?.id,
+            pendingWebxdcIds: store.pendingWebxdcIds,
+            isPeerBot: store.peer?.isBot,
+            canSend: store.chat?.canSend)
+        guard force || key != lastPresenceSyncKey else { return }
+        lastPresenceSyncKey = key
         if store.peer?.isBot == true {
             PresenceStore.shared.syncBotChat(
                 accountId: store.accountId, chatId: store.chatId, isBot: true, isGroup: false)
@@ -64,6 +90,7 @@ extension ChatViewController {
     }
 
     func leavePresence() {
+        lastPresenceSyncKey = nil
         PresenceStore.shared.publish(kind: .idle, accountId: store.accountId, chatId: store.chatId)
         PresenceStore.shared.leave(accountId: store.accountId, chatId: store.chatId)
     }

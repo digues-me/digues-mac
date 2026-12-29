@@ -62,6 +62,11 @@ extension ChatViewController {
         } else {
             snapshot = nil
         }
+        let botIds = botContacts.map { "\($0.id):\($0.status)" }.joined(separator: ",")
+        let key =
+            "\(isSingle)|\(store.peer?.id ?? 0)|\(store.peer?.isBot == true)|\(botIds)|\(store.messages.count)|\(store.messages.last?.id ?? 0)|\(snapshot?.seq ?? -1)|\(snapshot?.state.rawValue ?? "")"
+        guard key != lastBotCommandsKey else { return }
+        lastBotCommandsKey = key
         composer.botCommands = Self.effectiveBotCommands(
             isSingleChat: isSingle,
             peer: store.peer,

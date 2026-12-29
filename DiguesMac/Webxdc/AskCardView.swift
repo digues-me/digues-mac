@@ -326,7 +326,6 @@ final class AskCardView: NSView {
     private var renderedStructure: StructureKey?
     private var isAdvancing = false
     private var advanceTask: Task<Void, Never>?
-    private var submitTask: Task<Void, Never>?
     var onEscapeFocus: (() -> Void)?
 
     private struct StructureKey: Equatable {
@@ -336,7 +335,6 @@ final class AskCardView: NSView {
         let hasPending: Bool
         let isInteractive: Bool
         let activePage: Int
-        let hasError: Bool
     }
 
     // Reusable UI subviews built for the current structure.
@@ -381,8 +379,6 @@ final class AskCardView: NSView {
 
     func teardown() {
         cancelAdvance()
-        submitTask?.cancel()
-        submitTask = nil
         config = nil
         currentKey = nil
         currentSeq = nil
@@ -405,10 +401,6 @@ final class AskCardView: NSView {
 
         if currentKey != key || currentSeq != snapshot.seq {
             cancelAdvance()
-            if currentKey != key {
-                submitTask?.cancel()
-                submitTask = nil
-            }
             currentKey = key
             currentSeq = snapshot.seq
         }
@@ -428,8 +420,7 @@ final class AskCardView: NSView {
             state: snapshot.state,
             hasPending: next.state.pendingAction != nil,
             isInteractive: isInteractive,
-            activePage: activePage,
-            hasError: next.errorText?.isEmpty == false
+            activePage: activePage
         )
 
         if renderedStructure != structure {
@@ -649,11 +640,10 @@ final class AskCardView: NSView {
             }
         }
 
-        if let errorText = layout.errorText, !errorText.isEmpty {
-            let label = makeWrappingLabel(errorText, font: Self.errorFont)
-            errorLabel = label
-            addSubview(label)
-        }
+        let label = makeWrappingLabel(layout.errorText ?? "", font: Self.errorFont)
+        label.isHidden = layout.errorText?.isEmpty != false
+        errorLabel = label
+        addSubview(label)
     }
 
     private func makeWrappingLabel(_ text: String, font: NSFont) -> NSTextField {
@@ -775,9 +765,9 @@ final class AskCardView: NSView {
             }
         }
 
-        if let errorText = layout.errorText, !errorText.isEmpty {
-            errorLabel?.stringValue = errorText
-        }
+        let errorText = layout.errorText ?? ""
+        errorLabel?.stringValue = errorText
+        errorLabel?.isHidden = errorText.isEmpty
     }
 
     private func applyColors() {
@@ -938,7 +928,7 @@ final class AskCardView: NSView {
             }
         }
 
-        if let errorLabel {
+        if let errorLabel, !errorLabel.isHidden {
             let eh = Self.measureText(errorLabel.stringValue, font: Self.errorFont, width: width)
             errorLabel.frame = CGRect(x: x, y: y + 6, width: width, height: eh)
         }
@@ -1026,8 +1016,7 @@ final class AskCardView: NSView {
         let accountId = layout.accountId
         let messageId = layout.messageId
         let expectedSeq = snapshot.seq
-        submitTask?.cancel()
-        submitTask = Task {
+        Task {
             await AskStore.shared.submitAnswer(
                 accountId: accountId, messageId: messageId, expectedSeq: expectedSeq, options: options, text: text)
         }
@@ -1147,8 +1136,7 @@ final class AskCardView: NSView {
         let accountId = layout.accountId
         let messageId = layout.messageId
         let expectedSeq = snapshot.seq
-        submitTask?.cancel()
-        submitTask = Task {
+        Task {
             await AskStore.shared.submitBatchAnswer(
                 accountId: accountId, messageId: messageId, expectedSeq: expectedSeq, answers: builtAnswers)
         }
@@ -1156,7 +1144,6 @@ final class AskCardView: NSView {
 
     isolated deinit {
         advanceTask?.cancel()
-        submitTask?.cancel()
     }
 }
 

@@ -527,6 +527,7 @@ struct ChatRowOptions: Equatable {
     var editing = false
     var largeEmoji = true
     var cleanReceivedLinks = false
+    var isLiveStatusAnchor = false
     /// The profile's own name for our `/me` actions; core calls the self contact "Me".
     var selfName: String?
     var voice = ChatBubbleVoice.Options()
@@ -680,9 +681,9 @@ struct ChatRowLayout {
             gap = 6
             height = 32
         case .item(.day(let day, _)): pill(HistoryItem.dateLabel(day), width: width, style: style)
-        case .item(.service(_, let text, let systemImage)):
+        case .item(.service(_, let text, _)):
             pill(text, font: MacTypography.servicePill, width: width, style: style)
-            if systemImage == "dot.radiowaves.left.and.right" {
+            if options.isLiveStatusAnchor {
                 targets.append(Target(rect: CGRect(origin: .zero, size: size), action: .liveStatusSettings))
             }
         case .item(.recovered(let message)):

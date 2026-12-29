@@ -155,13 +155,13 @@ final class ChatComposerView: NSView, NSTextViewDelegate, NSPopoverDelegate {
                     editor.insertText("/\(command.name) ", replacementRange: fullRange)
                 } else {
                     editor.insertText("/\(command.name)", replacementRange: fullRange)
-                    sendText()
+                    if buffer?.attachments.isEmpty != false { sendText() }
                 }
             case .commandOption(let option):
                 let fullRange = NSRange(location: 0, length: (editor.string as NSString).length)
                 focus()
                 editor.insertText("/\(option.command.name) \(option.value)", replacementRange: fullRange)
-                sendText()
+                if buffer?.attachments.isEmpty != false { sendText() }
             }
         }
         autocomplete.onEmoji = { [weak self] range, emoji in
