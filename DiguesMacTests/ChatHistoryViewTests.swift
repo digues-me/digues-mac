@@ -462,13 +462,12 @@ struct ChatHistoryViewTests {
 
     @Test func prewarmedChatReloadsMessagesThatArrivedAfterStopObserving() async throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let session = try CoreSession(directory: dir)
         let client = session.client
         let account = try await client.addAccount()
-        try await client.setConfig(accountId: account, key: "addr", value: "self@example.org")
-        let chat = try await client.createChatByContactId(accountId: account, contactId: 1)
+        _ = try await client.request("add_pseudo_transport", [account, "user@example.invalid"], as: CoreNull.self)
+        let chat = try await client.request("create_chat_by_contact_id", [account, 1], as: Int.self)
         _ = try await client.miscSendTextMessage(accountId: account, chatId: chat, text: "Before prewarm")
 
         let controller = ChatViewController(session: session, accountId: account, chatId: chat, item: nil, messageId: nil)
