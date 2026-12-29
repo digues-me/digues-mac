@@ -296,7 +296,9 @@ enum BotAvatarLoader {
                     } catch {
                         return nil
                     }
-                    guard await validateAlphaVideo(at: stagedMovURL) else { return nil }
+                    guard await validateVideo(at: stagedMovURL, requireAlpha: manifest.presentation == .floating) else {
+                        return nil
+                    }
                     validatedMovFiles.insert(movName)
                 }
                 pendingClips.append((kind, movName, spec.loop))
@@ -359,9 +361,9 @@ enum BotAvatarLoader {
         )
     }
 
-    /// Validates an extracted `.mov` clip: HEVC (`hvc1`), alpha channel present, NO audio track,
-    /// dimensions <= 512x512, and duration > 0 && <= 12s.
-    @concurrent nonisolated static func validateAlphaVideo(at url: URL) async -> Bool {
+    /// Validates an extracted `.mov` clip: HEVC (`hvc1`), alpha channel present when `requireAlpha` is true
+    /// (floating packs), NO audio track, dimensions <= 512x512, and duration > 0 && <= 12s.
+    @concurrent nonisolated static func validateVideo(at url: URL, requireAlpha: Bool) async -> Bool {
         let asset = AVURLAsset(url: url)
         do {
             let duration = try await asset.load(.duration)
@@ -392,10 +394,13 @@ enum BotAvatarLoader {
             let codec = CMFormatDescriptionGetMediaSubType(desc)
             guard codec == kCMVideoCodecType_HEVC else { return false }
 
-            let hasAlpha =
-                (CMFormatDescriptionGetExtension(
-                    desc, extensionKey: kCMFormatDescriptionExtension_ContainsAlphaChannel) as? Bool) == true
-            return hasAlpha
+            if requireAlpha {
+                let hasAlpha =
+                    (CMFormatDescriptionGetExtension(
+                        desc, extensionKey: kCMFormatDescriptionExtension_ContainsAlphaChannel) as? Bool) == true
+                return hasAlpha
+            }
+            return true
         } catch {
             return false
         }
