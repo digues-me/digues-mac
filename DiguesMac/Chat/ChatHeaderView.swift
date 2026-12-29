@@ -56,6 +56,7 @@ final class ChatHeaderView: NSView {
     private var connectionLoop: ObservationLoop?
 
     var preferredHeight: CGFloat { isBotHeader ? Self.botHeight : Self.height }
+    var titlePillWidth: CGFloat { titleGlass.frame.width }
     override var isFlipped: Bool { true }
 
     override init(frame: NSRect) {
@@ -147,7 +148,7 @@ final class ChatHeaderView: NSView {
         }
 
         if isBotHeader {
-            layoutCenteredBotHeader(actionsWidth: actionsWidth)
+            layoutCenteredBotHeader()
         } else {
             layoutStandardHeader(actionsRect: actionsRect, rtl: rtl)
         }
@@ -183,7 +184,7 @@ final class ChatHeaderView: NSView {
         info.frame = titleGlass.bounds
     }
 
-    private func layoutCenteredBotHeader(actionsWidth: CGFloat) {
+    private func layoutCenteredBotHeader() {
         if avatar.superview !== self {
             avatar.removeFromSuperview()
             addSubview(avatar, positioned: .below, relativeTo: botAvatarButton)
@@ -197,10 +198,18 @@ final class ChatHeaderView: NSView {
         botAvatarButton.frame = avatarRect
 
         let compact = subtitle.isHidden
-        let pillHeight: CGFloat = compact ? 30 : 42
+        let pillHeight: CGFloat = compact ? 32 : 44
         let horizontalPad: CGFloat = compact ? 16 : 18
-        let maxPillWidth = max(84, min(260, bounds.width - 2 * (actionsWidth + Self.inset + 12)))
-        let textW = ceil(max(title.intrinsicContentSize.width, subtitle.isHidden ? 0 : subtitle.intrinsicContentSize.width))
+        // The pill sits below `actionsGlass` (y=12..52), so it only needs pane-edge margin.
+        let maxPillWidth = max(84, min(260, bounds.width - 2 * Self.inset))
+        let titleFont = title.font ?? MacTypography.chatHeaderTitle
+        let subtitleFont = subtitle.font ?? MacTypography.chatHeaderStatus
+        let titleW = ceil((title.stringValue as NSString).size(withAttributes: [.font: titleFont]).width) + 4
+        let subtitleW =
+            subtitle.isHidden
+            ? 0
+            : ceil((subtitle.stringValue as NSString).size(withAttributes: [.font: subtitleFont]).width) + 4
+        let textW = max(titleW, subtitleW)
         let pillWidth = min(maxPillWidth, max(compact ? 84 : 120, textW + 2 * horizontalPad))
         let pillTop = avatarRect.maxY - 8
         titleGlass.cornerRadius = pillHeight / 2
@@ -210,7 +219,7 @@ final class ChatHeaderView: NSView {
         let innerWidth = max(0, pillWidth - 2 * horizontalPad)
         let titleHeight = ceil(title.intrinsicContentSize.height)
         let subtitleHeight = subtitle.isHidden ? 0 : ceil(subtitle.intrinsicContentSize.height)
-        let top = floor((pillHeight - titleHeight - subtitleHeight) / 2)
+        let top = floor((pillHeight - titleHeight - subtitleHeight) / 2) + (compact ? 1 : 0)
         title.alignment = .center
         subtitle.alignment = .center
         title.frame = CGRect(x: horizontalPad, y: top, width: innerWidth, height: titleHeight)

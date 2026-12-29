@@ -159,6 +159,21 @@ struct PresenceHeaderTests {
         #expect(header.preferredHeight == ChatHeaderView.botHeight)
         #expect(heightChanged)
 
+        // In a narrow chat pane, the centered pill sits below the actions capsule and must not truncate the bot name.
+        var namedDict = try #require(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(botChat)) as? [String: Any])
+        namedDict["name"] = "El Llop"
+        let namedBot = try JSONDecoder().decode(ChatInfo.self, from: JSONSerialization.data(withJSONObject: namedDict))
+        header.frame = CGRect(x: 0, y: 0, width: 360, height: ChatHeaderView.botHeight)
+        header.show(
+            chat: namedBot, peer: botPeer, item: nil,
+            botAvatar: nil, presence: nil,
+            isOneToOneBotChat: true, hasNativeSupport: true,
+            reserveLiveStatusWidth: false)
+        header.layoutSubtreeIfNeeded()
+        let naturalTitleWidth = ceil(("El Llop" as NSString).size(withAttributes: [.font: MacTypography.chatHeaderTitle]).width)
+        #expect(header.titlePillWidth >= naturalTitleWidth + 32)
+
         // Switching to a human chat returns to the standard capsule header.
         header.show(
             chat: baseChat, peer: nil, item: nil,
