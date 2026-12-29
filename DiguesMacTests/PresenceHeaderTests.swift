@@ -159,10 +159,10 @@ struct PresenceHeaderTests {
         #expect(header.preferredHeight == ChatHeaderView.botHeight)
         #expect(heightChanged)
 
-        // In a narrow chat pane, the centered pill sits below the actions capsule and must not truncate the bot name.
+        // In a narrow chat pane, the centered pill sits below the actions capsule and must fit NSTextField's full cellSize.
         var namedDict = try #require(
             JSONSerialization.jsonObject(with: JSONEncoder().encode(botChat)) as? [String: Any])
-        namedDict["name"] = "El Llop"
+        namedDict["name"] = "El Llopet"
         let namedBot = try JSONDecoder().decode(ChatInfo.self, from: JSONSerialization.data(withJSONObject: namedDict))
         header.frame = CGRect(x: 0, y: 0, width: 360, height: ChatHeaderView.botHeight)
         header.show(
@@ -171,8 +171,10 @@ struct PresenceHeaderTests {
             isOneToOneBotChat: true, hasNativeSupport: true,
             reserveLiveStatusWidth: false)
         header.layoutSubtreeIfNeeded()
-        let naturalTitleWidth = ceil(("El Llop" as NSString).size(withAttributes: [.font: MacTypography.chatHeaderTitle]).width)
-        #expect(header.titlePillWidth >= naturalTitleWidth + 32)
+        let probe = NSTextField(labelWithString: "El Llopet")
+        probe.font = MacTypography.chatHeaderTitle
+        let requiredCellWidth = ceil(probe.cell?.cellSize.width ?? probe.intrinsicContentSize.width)
+        #expect(header.titlePillWidth >= requiredCellWidth + 32)
 
         // Switching to a human chat returns to the standard capsule header.
         header.show(

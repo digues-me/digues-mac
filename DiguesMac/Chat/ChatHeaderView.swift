@@ -164,11 +164,12 @@ final class ChatHeaderView: NSView {
         titleGlass.cornerRadius = side / 2
 
         // Avatar 32 with 4 around it, 8 to the text, 14 after it; the text gets at least 160 (or Live Status reserve).
-        let text = max(
-            160,
-            max(
-                ceil(max(title.intrinsicContentSize.width, subtitle.intrinsicContentSize.width)),
-                reservedLiveStatusWidth()))
+        let titleW = ceil(title.cell?.cellSize.width ?? title.intrinsicContentSize.width) + 2
+        let subtitleW =
+            subtitle.isHidden
+            ? 0
+            : ceil(subtitle.cell?.cellSize.width ?? subtitle.intrinsicContentSize.width) + 2
+        let text = max(160, max(max(titleW, subtitleW), reservedLiveStatusWidth()))
         let available = actionsRect.minX - 10 - inset
         let width = max(side, min(available, 4 + 32 + 8 + text + 14))
         titleGlass.frame = flipFrameForRTL(CGRect(x: inset, y: inset, width: width, height: side))
@@ -202,13 +203,11 @@ final class ChatHeaderView: NSView {
         let horizontalPad: CGFloat = compact ? 16 : 18
         // The pill sits below `actionsGlass` (y=12..52), so it only needs pane-edge margin.
         let maxPillWidth = max(84, min(260, bounds.width - 2 * Self.inset))
-        let titleFont = title.font ?? MacTypography.chatHeaderTitle
-        let subtitleFont = subtitle.font ?? MacTypography.chatHeaderStatus
-        let titleW = ceil((title.stringValue as NSString).size(withAttributes: [.font: titleFont]).width) + 4
+        let titleW = ceil(title.cell?.cellSize.width ?? title.intrinsicContentSize.width) + 2
         let subtitleW =
             subtitle.isHidden
             ? 0
-            : ceil((subtitle.stringValue as NSString).size(withAttributes: [.font: subtitleFont]).width) + 4
+            : ceil(subtitle.cell?.cellSize.width ?? subtitle.intrinsicContentSize.width) + 2
         let textW = max(titleW, subtitleW)
         let pillWidth = min(maxPillWidth, max(compact ? 84 : 120, textW + 2 * horizontalPad))
         let pillTop = avatarRect.maxY - 8
