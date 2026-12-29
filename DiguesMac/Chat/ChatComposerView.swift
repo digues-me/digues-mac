@@ -94,6 +94,7 @@ final class ChatComposerView: NSView, NSTextViewDelegate, NSPopoverDelegate {
     var onSend: (() -> Void)?
     var stopPlayback: (() -> Void)?
     private var localError: String?
+    private var publishedVoicePresence = false
     override var isFlipped: Bool { true }
     private var canAnimate: Bool {
         window?.isVisible == true && !inLiveResize && !isHiddenOrHasHiddenAncestor
@@ -325,6 +326,12 @@ final class ChatComposerView: NSView, NSTextViewDelegate, NSPopoverDelegate {
         }
         let dictating = dictation.isActive
         let recording = voice.showsPanel
+        let recordingVoice = voice.phase == .holding || voice.phase == .locked || dictation.phase == .recording
+        if recordingVoice != publishedVoicePresence {
+            publishedVoicePresence = recordingVoice
+            PresenceStore.shared.publish(
+                kind: recordingVoice ? .recordingVoice : .idle, accountId: store.accountId, chatId: store.chatId)
+        }
         editor.isEditable = enabled && !buffer.needsDraftReview && voice.phase == .idle && !dictating
         scroll.isHidden = recording || dictating
         emoji.isHidden = recording || dictating
@@ -560,6 +567,11 @@ final class ChatComposerView: NSView, NSTextViewDelegate, NSPopoverDelegate {
     func textDidChange(_ notification: Notification) {
         buffer?.setInput(editor.string)
         editor.needsDisplay = true
+        if buffer?.edit == nil {
+            let hasText = !editor.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            PresenceStore.shared.publish(
+                kind: hasText ? .typing : .idle, accountId: store.accountId, chatId: store.chatId)
+        }
         update()
     }
 
@@ -714,6 +726,7 @@ final class ChatComposerView: NSView, NSTextViewDelegate, NSPopoverDelegate {
                 in: buffer.input, roster: mentions, accountId: store.accountId, baseline: baseline, store.linkPreviewDefaults)
             onSend?()
         }
+        PresenceStore.shared.publish(kind: .idle, accountId: store.accountId, chatId: store.chatId)
         buffer.sendText()
         update()
     }
@@ -949,6 +962,8 @@ final class ChatComposerView: NSView, NSTextViewDelegate, NSPopoverDelegate {
     }
 
     func leave() {
+        publishedVoicePresence = false
+        PresenceStore.shared.publish(kind: .idle, accountId: store.accountId, chatId: store.chatId)
         mediaPopover?.performClose(nil)
         mediaPopover = nil
         lastPaneSize = nil

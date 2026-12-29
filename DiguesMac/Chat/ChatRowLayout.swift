@@ -503,7 +503,7 @@ struct ChatRowStyle {
 
 enum ChatRowAction {
     case url(URL), reveal, quote(Int), react(String?), media, voice, voiceSpeed, transcribe, download, webxdc, location, call,
-        senderProfile
+        senderProfile, liveStatusSettings
 }
 
 struct ChatRowOptions: Equatable {
@@ -674,7 +674,11 @@ struct ChatRowLayout {
             gap = 6
             height = 32
         case .item(.day(let day, _)): pill(HistoryItem.dateLabel(day), width: width, style: style)
-        case .item(.service(_, let text, _)): pill(text, font: MacTypography.servicePill, width: width, style: style)
+        case .item(.service(_, let text, let systemImage)):
+            pill(text, font: MacTypography.servicePill, width: width, style: style)
+            if systemImage == "dot.radiowaves.left.and.right" {
+                targets.append(Target(rect: CGRect(origin: .zero, size: size), action: .liveStatusSettings))
+            }
         case .item(.recovered(let message)):
             isOutgoing = message.outgoing
             fill = isOutgoing ? style.outgoing : style.incoming

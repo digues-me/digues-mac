@@ -192,6 +192,8 @@ final class FakeChatCore: CoreClient {
             json = "[" + (params[1] as? [Int] ?? []).filter(ids.contains).map(String.init).joined(separator: ",") + "]"
         case "get_message_ids", "search_messages":
             json = "[" + state.withLock { $0.ids }.map(String.init).joined(separator: ",") + "]"
+        case "get_chat_contacts":
+            json = singleContactId.map { "[1,\($0)]" } ?? "[1]"
         case "get_chat_media":
             json = "[" + state.withLock { $0.apps.keys.sorted() }.map(String.init).joined(separator: ",") + "]"
         case "get_messages":

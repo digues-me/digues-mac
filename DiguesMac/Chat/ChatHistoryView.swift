@@ -31,6 +31,7 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
     var selectedMessages: [ChatMessage] { store.messages.filter { selection.ids.contains($0.id) } }
     var onAccent: ((NSColor) -> Void)?
     var onAction: ((ChatMessage, ChatRowAction) -> Void)?
+    var onOpenInfo: (() -> Void)?
     var onReply: ((ChatMessage) -> Void)?
     var contextMenu: ((ChatMessage, URL?, CGPoint) -> Void)?
     /// The profile's own name, for our quotes and `/me` actions.
@@ -132,12 +133,37 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         await prepared
     }
 
+    /// First unread incoming message id among visible history items (never landing on a hidden silent bot pack).
+    nonisolated static func firstUnreadId(in items: [HistoryItem]) -> Int? {
+        for item in items {
+            guard case .message(let message, _, _, _, _, _, let album, _, _) = item else { continue }
+            let candidates = album.isEmpty ? [message] : album
+            if let fresh = candidates.first(where: { !$0.isOutgoing && $0.state == 10 }) {
+                return fresh.id
+            }
+        }
+        return nil
+    }
+
+    /// All unread incoming message ids among visible history items.
+    private nonisolated static func unreadIds(in items: [HistoryItem]) -> [Int] {
+        var ids: [Int] = []
+        for item in items {
+            guard case .message(let message, _, _, _, _, _, let album, _, _) = item else { continue }
+            let candidates = album.isEmpty ? [message] : album
+            for candidate in candidates where !candidate.isOutgoing && candidate.state == 10 {
+                ids.append(candidate.id)
+            }
+        }
+        return ids
+    }
+
     /// A large unread backlog can start before the preloaded page. Find its boundary before the pane is presented.
     private func prepareUnreadBoundary() async {
         guard store.loadedAnchor == nil, !store.hasNewer, store.hasOlder, let count = store.chat?.freshMessageCounter,
             count > 0
         else { return }
-        func freshIds() -> [Int] { store.messages.compactMap { !$0.isOutgoing && $0.state == 10 ? $0.id : nil } }
+        func freshIds() -> [Int] { Self.unreadIds(in: store.historyItems) }
         var known = Set(freshIds())
         guard known.count < count else { return }
         while known.count < count, store.hasOlder, store.historyReadError == nil, let previous = store.oldestPageId {
@@ -406,7 +432,7 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         let items = store.historyItems
         let opening = hasBound && needsOpeningPosition && store.chat != nil && (store.historyReadError == nil || !items.isEmpty)
         if opening, unreadId == nil {
-            unreadId = store.messages.first(where: { !$0.isOutgoing && $0.state == 10 })?.id
+            unreadId = Self.firstUnreadId(in: items)
         }
         var next: [ChatHistoryEntry] = [.spacer]
         for item in items {
@@ -819,6 +845,9 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         let cell = table.makeView(withIdentifier: ChatRowView.reuse, owner: nil) as? ChatRowView ?? ChatRowView()
         cell.locations = locations
         cell.onAction = onAction
+        cell.onServiceAction = { [weak self] action in
+            if case .liveStatusSettings = action { self?.onOpenInfo?() }
+        }
         cell.onReply = onReply
         cell.selectMessage = { [weak self] in self?.select($0, modifiers: $1) }
         cell.contextMenu = contextMenu

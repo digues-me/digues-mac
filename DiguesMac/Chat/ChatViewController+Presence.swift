@@ -1,0 +1,110 @@
+import AppKit
+import Chatmail
+
+extension ChatViewController {
+    func attachPresence() {
+        PresenceStore.shared.attach(client: session.client, events: session.macEvents)
+    }
+
+    func startPresenceObservation() {
+        if presenceLoop == nil {
+            presenceLoop = ObservationLoop { [weak self] in
+                self?.applyPresenceHeader()
+            }
+        }
+        guard presenceObservers.isEmpty else { return }
+        let appCenter = NotificationCenter.default
+        presenceObservers.append(
+            appCenter.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) {
+                [weak self] _ in
+                MainActor.assumeIsolated { self?.leavePresence() }
+            })
+        presenceObservers.append(
+            appCenter.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) {
+                [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.isChatActiveForPresence else { return }
+                    self.syncPresenceChannels()
+                }
+            })
+        workspaceObservers.append(
+            NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.leavePresence() }
+            })
+    }
+
+    func stopPresenceObservation() {
+        presenceLoop?.cancel()
+        presenceLoop = nil
+        for task in incomingChecks.values { task.cancel() }
+        incomingChecks.removeAll()
+        for observer in presenceObservers { NotificationCenter.default.removeObserver(observer) }
+        presenceObservers.removeAll()
+        for observer in workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+        workspaceObservers.removeAll()
+        leavePresence()
+    }
+
+    func syncPresenceChannels() {
+        guard isChatActiveForPresence else { return }
+        let isSingle = store.chat?.chatType == "Single"
+        let isAccepted = store.chat?.isContactRequest != true && store.chat?.canSend == true
+        guard isSingle, isAccepted else { return }
+        if store.peer?.isBot == true {
+            PresenceStore.shared.syncBotChat(
+                accountId: store.accountId, chatId: store.chatId, isBot: true, isGroup: false)
+            PresenceStore.shared.downloadPendingNativeApps(
+                accountId: store.accountId, chatId: store.chatId, messageIds: store.pendingWebxdcIds)
+        } else if store.peer != nil {
+            PresenceStore.shared.syncHumanChat(
+                accountId: store.accountId, chatId: store.chatId, isBot: false, isGroup: false, isAccepted: true)
+        }
+    }
+
+    func leavePresence() {
+        PresenceStore.shared.publish(kind: .idle, accountId: store.accountId, chatId: store.chatId)
+        PresenceStore.shared.leave(accountId: store.accountId, chatId: store.chatId)
+    }
+
+    func applyPresenceHeader() {
+        let accountId = store.accountId
+        let chatId = store.chatId
+        let activePresence = PresenceStore.shared.active(accountId: accountId, chatId: chatId)
+        let botAvatar = BotAvatarStore.shared.avatar(accountId: accountId, chatId: chatId)
+        let hasNative = PresenceStore.shared.hasNativeSupport(accountId: accountId, chatId: chatId)
+        let isBot = store.isOneToOneBotChat
+        let reserveLiveStatus =
+            store.chat?.chatType == "Single" && store.peer?.isBot != true
+            && LivePresence.shared.isEnabled(accountId: accountId, chatId: chatId)
+        let previousHeight = header.preferredHeight
+        header.show(
+            chat: store.chat, peer: store.peer, item: item,
+            botAvatar: botAvatar, presence: activePresence,
+            isOneToOneBotChat: isBot, hasNativeSupport: hasNative,
+            reserveLiveStatusWidth: reserveLiveStatus)
+        if header.preferredHeight != previousHeight {
+            view.needsLayout = true
+        }
+    }
+
+    /// Suppresses unread separator and jump-button bumps for silent bot packs and pending ones under 1 MiB.
+    func handleIncomingMessage(_ msgId: Int) {
+        guard let chat = store.chat, chat.chatType == "Single" else {
+            history.incoming(msgId)
+            return
+        }
+        let accountId = store.accountId
+        let client = session.client
+        let checkId = UUID()
+        incomingChecks[checkId] = Task { [weak self] in
+            let silent = await MessageNotification.isSilentNativeBotApp(
+                chat, accountId: accountId, msgId: msgId, client: client)
+            guard let self else { return }
+            self.incomingChecks.removeValue(forKey: checkId)
+            guard !Task.isCancelled, !silent else { return }
+            self.history.incoming(msgId)
+        }
+    }
+}

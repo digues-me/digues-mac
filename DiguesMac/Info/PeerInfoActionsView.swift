@@ -24,7 +24,7 @@ final class PeerInfoActionsView: NSStackView {
         for view in arrangedSubviews { removeArrangedSubview(view); view.removeFromSuperview() }
     }
 
-    func add(_ title: String, symbol: String, target: AnyObject, action: Selector) {
+    func add(_ title: String, symbol: String, isEnabled: Bool = true, target: AnyObject, action: Selector) {
         if !arrangedSubviews.isEmpty {
             let divider = NSBox()
             divider.boxType = .separator
@@ -37,7 +37,8 @@ final class PeerInfoActionsView: NSStackView {
         button.imageHugsTitle = true
         button.alignment = .left
         button.isBordered = false
-        button.contentTintColor = .systemRed
+        button.isEnabled = isEnabled
+        button.contentTintColor = isEnabled ? .systemRed : .tertiaryLabelColor
         button.font = MacTypography.body
         let row = NSView()
         row.addSubview(button)

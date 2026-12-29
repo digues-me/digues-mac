@@ -11,12 +11,16 @@ final class PeerInfoViewController: NSViewController {
     private var eventToken: UUID?
     private var storeLoop: ObservationLoop?
     private var avatarLoop: ObservationLoop?
+    private var livePresenceLoop: ObservationLoop?
     private var loadTask: Task<Void, Never>?
     private var mediaTasks: [Task<Void, Never>] = []
 
     private var chat: ChatInfo?
     private var peer: PeerContact?
     private var selectedPane: PeerInfoPane?
+    private var togglingLiveStatus = false
+    private var hasPeerLiveStatusAnchor = false
+    private var hasClearableHistory = true
 
     var onReady: (() -> Void)?
     var onCall: ((ChatInfo, Bool) -> Void)?
@@ -57,6 +61,13 @@ final class PeerInfoViewController: NSViewController {
     private let infoCard = NSView()
     private let infoStack = NSStackView()
 
+    // Settings card (Live Status for 1:1 human chats)
+    private let settingsCard = NSView()
+    private let settingsStack = NSStackView()
+    private let liveStatusTitle = NSTextField(labelWithString: String(localized: "Live Status"))
+    private let liveStatusDetail = NSTextField(wrappingLabelWithString: "")
+    private let liveStatusSwitch = NSSwitch()
+
     // Shared panes
     private let tabsContainer = NSStackView()
     private let singlePaneLabel = NSTextField(labelWithString: "")
@@ -91,6 +102,7 @@ final class PeerInfoViewController: NSViewController {
         if let eventToken { session.macEvents.unregister(eventToken) }
         storeLoop?.cancel()
         avatarLoop?.cancel()
+        livePresenceLoop?.cancel()
         loadTask?.cancel()
         for task in mediaTasks { task.cancel() }
     }
@@ -126,6 +138,7 @@ final class PeerInfoViewController: NSViewController {
         view = root
         storeLoop = ObservationLoop { [weak self] in self?.applyStore() }
         avatarLoop = ObservationLoop { [weak self] in self?.applyAvatar() }
+        livePresenceLoop = ObservationLoop { [weak self] in self?.applyLiveStatusRow() }
         reloadHeaderInfo()
     }
 
@@ -133,8 +146,16 @@ final class PeerInfoViewController: NSViewController {
         super.viewDidLayout()
         let width = min(480, max(0, scrollView.contentSize.width - 32))
         if width > 0, contentWidth.constant != width { contentWidth.constant = width }
-        infoCard.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
-        infoCard.layer?.borderColor = NSColor.separatorColor.cgColor
+        updateCardAppearance()
+    }
+
+    private func updateCardAppearance() {
+        view.effectiveAppearance.performAsCurrentDrawingAppearance {
+            for card in [infoCard, settingsCard] {
+                card.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+                card.layer?.borderColor = NSColor.separatorColor.cgColor
+            }
+        }
     }
 
     private func buildHeader() {
@@ -284,6 +305,29 @@ final class PeerInfoViewController: NSViewController {
             infoStack.bottomAnchor.constraint(equalTo: infoCard.bottomAnchor),
         ])
 
+        settingsCard.wantsLayer = true
+        settingsCard.layer?.cornerRadius = 10
+        settingsCard.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+        settingsCard.layer?.borderWidth = 1
+        settingsCard.layer?.borderColor = NSColor.separatorColor.cgColor
+        settingsCard.isHidden = true
+
+        settingsStack.orientation = .vertical
+        settingsStack.alignment = .leading
+        settingsStack.spacing = 0
+        settingsStack.translatesAutoresizingMaskIntoConstraints = false
+        settingsCard.addSubview(settingsStack)
+        NSLayoutConstraint.activate([
+            settingsStack.topAnchor.constraint(equalTo: settingsCard.topAnchor),
+            settingsStack.leadingAnchor.constraint(equalTo: settingsCard.leadingAnchor),
+            settingsStack.trailingAnchor.constraint(equalTo: settingsCard.trailingAnchor),
+            settingsStack.bottomAnchor.constraint(equalTo: settingsCard.bottomAnchor),
+        ])
+
+        let liveStatusRow = buildLiveStatusRow()
+        settingsStack.addArrangedSubview(liveStatusRow)
+        liveStatusRow.widthAnchor.constraint(equalTo: settingsStack.widthAnchor).isActive = true
+
         singlePaneLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         singlePaneLabel.textColor = .secondaryLabelColor
         singlePaneLabel.isHidden = true
@@ -306,9 +350,10 @@ final class PeerInfoViewController: NSViewController {
         paneStack.alignment = .leading
         paneStack.spacing = 0
 
-        for view in [avatarView, photoButton, titleBlock, actionsRow, errorLabel, infoCard, tabsContainer, paneStack, management]
-            as [NSView]
-        {
+        for view in [
+            avatarView, photoButton, titleBlock, actionsRow, errorLabel, infoCard, settingsCard, tabsContainer, paneStack,
+            management,
+        ] as [NSView] {
             contentStack.addArrangedSubview(view)
         }
         NSLayoutConstraint.activate([
@@ -317,6 +362,7 @@ final class PeerInfoViewController: NSViewController {
             actionsRow.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             errorLabel.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             infoCard.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            settingsCard.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             tabsContainer.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             paneStack.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
         ])
@@ -345,7 +391,15 @@ final class PeerInfoViewController: NSViewController {
                 self.chat = loadedChat
                 self.peer = loadedPeer
                 await self.store.loadNow(isGroup: loadedChat.chatType == "Group")
+                let peerAnchor = await PresenceStore.shared.hasPeerLiveStatusAnchor(
+                    accountId: self.accountId, chatId: self.chatId)
+                let clearable =
+                    (try? await WebxdcNativeStore.clearHistoryPlan(
+                        client: self.session.client, accountId: self.accountId, chatId: self.chatId
+                    ).deleteIds.isEmpty) != true
                 guard !Task.isCancelled else { return }
+                self.hasPeerLiveStatusAnchor = peerAnchor
+                self.hasClearableHistory = clearable
                 self.applyHeaderAndActions()
                 self.finishLoading()
             } catch {
@@ -390,7 +444,119 @@ final class PeerInfoViewController: NSViewController {
         rebuildActionButtons(for: chat)
         rebuildManagementActions(for: chat)
         rebuildInfoCard(for: chat)
+        applyLiveStatusRow()
         applyStore()
+    }
+
+    private var showsLiveStatus: Bool {
+        guard let chat, chat.chatType == "Single",
+            !chat.isDeviceChat, !chat.isSelfTalk,
+            !chat.isContactRequest, chat.canSend != false,
+            peer?.isBot != true
+        else { return false }
+        return true
+    }
+
+    private var liveStatusPeerName: String {
+        peer?.displayName ?? chat?.name ?? ""
+    }
+
+    private func buildLiveStatusRow() -> NSView {
+        let container = NSView()
+        liveStatusTitle.font = MacTypography.body
+        liveStatusTitle.textColor = .labelColor
+        liveStatusDetail.font = .systemFont(ofSize: 11)
+        liveStatusDetail.textColor = .secondaryLabelColor
+        liveStatusSwitch.controlSize = .small
+        liveStatusSwitch.target = self
+        liveStatusSwitch.action = #selector(liveStatusSwitchChanged)
+        liveStatusSwitch.setAccessibilityLabel(String(localized: "Live Status"))
+
+        for child in [liveStatusTitle, liveStatusDetail, liveStatusSwitch] as [NSView] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(child)
+        }
+        NSLayoutConstraint.activate([
+            liveStatusTitle.topAnchor.constraint(equalTo: container.topAnchor, constant: 10),
+            liveStatusTitle.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
+            liveStatusTitle.trailingAnchor.constraint(lessThanOrEqualTo: liveStatusSwitch.leadingAnchor, constant: -10),
+
+            liveStatusDetail.topAnchor.constraint(equalTo: liveStatusTitle.bottomAnchor, constant: 2),
+            liveStatusDetail.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
+            liveStatusDetail.trailingAnchor.constraint(lessThanOrEqualTo: liveStatusSwitch.leadingAnchor, constant: -10),
+            liveStatusDetail.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -10),
+
+            liveStatusSwitch.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
+            liveStatusSwitch.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+        ])
+        return container
+    }
+
+    private func applyLiveStatusRow() {
+        let enabled = LivePresence.shared.isEnabled(accountId: accountId, chatId: chatId)
+        let timer = store.ephemeralTimer ?? 0
+        settingsCard.isHidden = !showsLiveStatus
+        guard showsLiveStatus else { return }
+        let peerName = liveStatusPeerName
+        if timer > 0 {
+            liveStatusDetail.stringValue = String(localized: "Turn off disappearing messages to use live status.")
+        } else if enabled {
+            liveStatusDetail.stringValue = String(
+                localized: "Shows \(peerName) when you're typing, recording or sending files.")
+        } else if hasPeerLiveStatusAnchor {
+            liveStatusDetail.stringValue = String(
+                localized: "\(peerName) shares live status. Turn it on to see each other's.")
+        } else {
+            liveStatusDetail.stringValue = String(
+                localized: "Requires Digues on both sides. Shows when you're typing, recording or sending files.")
+        }
+        liveStatusSwitch.state = enabled ? .on : .off
+        liveStatusSwitch.isEnabled = !togglingLiveStatus && timer == 0
+    }
+
+    @objc private func liveStatusSwitchChanged() {
+        let wantsOn = liveStatusSwitch.state == .on
+        if wantsOn, !hasPeerLiveStatusAnchor {
+            liveStatusSwitch.state = .off
+            confirmEnableLiveStatus()
+        } else {
+            toggleLiveStatus(wantsOn)
+        }
+    }
+
+    private func confirmEnableLiveStatus() {
+        guard let window = view.window else { return }
+        let peerName = liveStatusPeerName
+        let alert = NSAlert()
+        alert.messageText = String(localized: "Turn On Live Status?")
+        alert.informativeText = String(
+            localized:
+                "Requires Digues on both phones. If \(peerName) uses another client, they'll see a small attachment in this chat."
+        )
+        alert.addButton(withTitle: String(localized: "Turn On"))
+        alert.addButton(withTitle: String(localized: "Cancel"))
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .alertFirstButtonReturn else { return }
+            self.toggleLiveStatus(true)
+        }
+    }
+
+    private func toggleLiveStatus(_ enabled: Bool) {
+        let current = LivePresence.shared.isEnabled(accountId: accountId, chatId: chatId)
+        guard !togglingLiveStatus, enabled != current else { return }
+        togglingLiveStatus = true
+        applyLiveStatusRow()
+        let timer = store.ephemeralTimer ?? 0
+        let accepted = chat?.isContactRequest != true && chat?.canSend != false
+        Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.togglingLiveStatus = false
+                self.applyLiveStatusRow()
+            }
+            await PresenceStore.shared.setLiveStatusEnabled(
+                enabled, accountId: self.accountId, chatId: self.chatId, ephemeralTimer: timer, isAccepted: accepted)
+        }
     }
 
     private func rebuildActionButtons(for chat: ChatInfo) {
@@ -894,7 +1060,8 @@ final class PeerInfoViewController: NSViewController {
                 target: self, action: #selector(confirmLeaveGroup))
         }
         management.add(
-            String(localized: "Clear Messages"), symbol: "eraser", target: self, action: #selector(confirmClearHistory))
+            String(localized: "Clear Messages"), symbol: "eraser", isEnabled: hasClearableHistory,
+            target: self, action: #selector(confirmClearHistory))
         management.add(String(localized: "Delete Chat"), symbol: "trash", target: self, action: #selector(confirmDeleteChat))
     }
 

@@ -11,6 +11,7 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
     private var locationCard: ChatLocationCard?
     weak var player: ChatVoicePlayer?
     var onAction: ((ChatMessage, ChatRowAction) -> Void)?
+    var onServiceAction: ((ChatRowAction) -> Void)?
     var onReply: ((ChatMessage) -> Void)?
     var contextMenu: ((ChatMessage, URL?, CGPoint) -> Void)?
     var onDisplay: ((ChatRowView) -> Void)?
@@ -321,7 +322,10 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
         guard let message = row.entry.message else {
             setAccessibilityChildren([])
             setAccessibilityElement(row.entry != .spacer)
-            setAccessibilityRole(.staticText)
+            let isButton = row.targets.contains {
+                if case .liveStatusSettings = $0.action { true } else { false }
+            }
+            setAccessibilityRole(isButton ? .button : .staticText)
             setAccessibilityLabel(summary)
             return
         }
@@ -370,6 +374,7 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
                 label = String(localized: "Info")
             case .reveal: role = .button; label = String(localized: "Show spoiler")
             case .call: role = .button; label = row.parts.first?.layout.text.string ?? ""
+            case .liveStatusSettings: role = .button; label = String(localized: "Live Status")
             }
             let control = ChatRowElement(view: self, box: target.rect, role: role, label: label, action: action, message: owner)
             if case .voice = action { voiceControl = control }
@@ -769,9 +774,9 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
 
     override func resetCursorRects() {
         super.resetCursorRects()
-        guard let row, row.entry.message != nil else { return }
+        guard let row else { return }
         let origin = row.origin(in: bounds.width)
-        if let body = row.body {
+        if row.entry.message != nil, let body = row.body {
             let text = body.layout.text
             text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { attributes, range, _ in
                 let hand = attributes[.link] != nil || attributes[ChatMessageText.spoiler] != nil
@@ -894,11 +899,25 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
             return
         }
         let point = convert(event.locationInWindow, from: nil)
-        if let message = message(at: point), let target = action(at: point) {
-            onAction?(message, target)
+        if let target = action(at: point) {
+            if let message = message(at: point) {
+                onAction?(message, target)
+            } else {
+                onServiceAction?(target)
+            }
         } else {
             super.mouseUp(with: event)
         }
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        if let target = row?.targets.first(where: {
+            if case .liveStatusSettings = $0.action { true } else { false }
+        }) {
+            onServiceAction?(target.action)
+            return true
+        }
+        return super.accessibilityPerformPress()
     }
 
     override func accessibilityPerformShowMenu() -> Bool {

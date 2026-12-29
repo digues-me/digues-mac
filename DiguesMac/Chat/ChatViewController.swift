@@ -14,6 +14,10 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
     var recipientTask: Task<Void, Never>?
     private var eventToken: UUID?
     private var loop: ObservationLoop?
+    var presenceLoop: ObservationLoop?
+    var presenceObservers: [NSObjectProtocol] = []
+    var workspaceObservers: [NSObjectProtocol] = []
+    var incomingChecks: [UUID: Task<Void, Never>] = [:]
     private var memberIds: [Int]?
     private var membersTask: Task<Void, Never>?
     private var mentionsTask: Task<Void, Never>?
@@ -25,7 +29,7 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
     private var previewFiles: [ChatPreviewItem] = []
     private var previewIndex = 0
     private var embeddedPreview: ChatQuickLookView?
-    private let header = ChatHeaderView()
+    let header = ChatHeaderView()
     let pinnedBar = ChatPinnedBar()
     private let readError = NSTextField(labelWithString: "")
     private lazy var retry = NSButton(title: String(localized: "Retry"), target: self, action: #selector(retryRead))
@@ -38,7 +42,9 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
     let composer: ChatComposerView
     private let search: ChatSearchBar
     var onCall: ((Bool) -> Void)? { didSet { header.onCall = onCall } }
+    var onBotConfig: (() -> Void)? { didSet { header.onBotConfig = onBotConfig } }
     var onShowInfo: (() -> Void)? { didSet { header.onShowInfo = onShowInfo } }
+    var isChatActiveForPresence: Bool { shown && !view.isHidden && view.window != nil }
     var onOpenProfile: ((Int) -> Void)?
     /// The profiles the forward sheet offers.
     var profiles: () -> [Profile] = { [] }
@@ -61,6 +67,7 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         history.locations = locations
         composer = ChatComposerView(store: store)
         super.init(nibName: nil, bundle: nil)
+        attachPresence()
     }
 
     private func observeEvents() {
@@ -70,7 +77,7 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
             if let self, event.kind == .incomingMsg, event.contextId == self.store.accountId, event.chatId == self.store.chatId,
                 let id = event.msgId
             {
-                self.history.incoming(id)
+                self.handleIncomingMessage(id)
                 self.pendingIncoming.append(id)
                 self.loadIncomingMentions()
             }
@@ -170,6 +177,7 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
 
     func abandonPreload() {
         stopObserving()
+        stopPresenceObservation()
         composer.leave()
     }
 
@@ -184,9 +192,12 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         view.frame = CGRect(origin: .zero, size: size)
         composer.bind()
         history.onAccent = { [weak self] in
+            self?.header.setAccent($0)
             self?.composer.setAccent($0)
             self?.pinnedBar.setAccent($0)
         }
+        history.onOpenInfo = { [weak self] in self?.onShowInfo?() }
+        header.onHeightChange = { [weak self] in self?.view.needsLayout = true }
         history.onType = { [weak composer] in
             composer?.isHiddenOrHasHiddenAncestor == false && composer?.typeFromHistory($0) == true
         }
@@ -285,7 +296,7 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
 
     private func arrange(_ pane: ChatPaneView) {
         let bounds = pane.bounds
-        let headerHeight = ChatHeaderView.height
+        let headerHeight = header.preferredHeight
         header.frame = CGRect(x: 0, y: 0, width: bounds.width, height: headerHeight)
         let searchHeight: CGFloat = search.isHidden ? 0 : 48
         search.frame = CGRect(x: 0, y: headerHeight, width: bounds.width, height: searchHeight)
@@ -320,7 +331,8 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         view.needsLayout = true
         history.markEditing(composer.buffer?.edit?.id)
         refreshMentions()
-        header.show(chat: store.chat, peer: store.peer, item: item)
+        applyPresenceHeader()
+        syncPresenceChannels()
         pinnedBar.show(store.pinned)
     }
 
@@ -372,6 +384,7 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
                 self.onOpenProfile?(privateChatId)
             }
         case .location: presentAsSheet(ChatLocationMapController(locations: locations, focus: message, store: store))
+        case .liveStatusSettings: onShowInfo?()
         case .media:
             if BubbleContentKind(message) == .sticker { openStickerPack(message) } else { preview(message) }
         case .url(let url):
@@ -560,6 +573,8 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         activity.clear(activityChat)
         composer.bind()
         observeEvents()
+        startPresenceObservation()
+        syncPresenceChannels()
         refreshMentions()
         if view.window?.isKeyWindow == true { composer.focus() }
         if let window = view.window {
@@ -580,6 +595,7 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         recipientTask?.cancel()
         search.closeSearch(restoresFocus: false)
         stopObserving()
+        stopPresenceObservation()
         composer.leave()
         dismissPreview()
         NotificationCenter.default.removeObserver(self)
@@ -590,8 +606,10 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         if note.name == NSWindow.willCloseNotification || note.name == NSWindow.didResignKeyNotification {
             store.isVisible = false
             saveDraft()
+            if note.name == NSWindow.willCloseNotification { leavePresence() }
         } else {
             updateVisibility()
+            if isChatActiveForPresence { syncPresenceChannels() }
         }
     }
 
@@ -608,8 +626,12 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         membersTask?.cancel()
         mentionsTask?.cancel()
         stickerLookup?.cancel()
+        for task in incomingChecks.values { task.cancel() }
         if let eventToken { session.macEvents.unregister(eventToken) }
         loop?.cancel()
+        presenceLoop?.cancel()
+        for observer in presenceObservers { NotificationCenter.default.removeObserver(observer) }
+        for observer in workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
         NotificationCenter.default.removeObserver(self)
     }
 }
