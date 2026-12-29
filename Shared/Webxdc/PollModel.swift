@@ -160,9 +160,16 @@ enum PollReducer {
 
     nonisolated static func decodeUpdates(from json: String) -> [PollUpdatePayload] {
         guard let data = json.data(using: .utf8),
-            let items = try? JSONDecoder().decode([WireUpdate].self, from: data)
+            let array = try? JSONSerialization.jsonObject(with: data) as? [Any]
         else { return [] }
-        return items.compactMap(\.payload)
+        let decoder = JSONDecoder()
+        return array.compactMap { element in
+            guard JSONSerialization.isValidJSONObject(element),
+                let itemData = try? JSONSerialization.data(withJSONObject: element),
+                let wire = try? decoder.decode(WireUpdate.self, from: itemData)
+            else { return nil }
+            return wire.payload
+        }
     }
 
     nonisolated static func reduce(_ updates: [PollUpdatePayload]) -> PollState? {
@@ -182,7 +189,7 @@ enum PollReducer {
             let options = (update.opts ?? [])
                 .map { PollOption(id: $0.id, text: $0.text.trimmingCharacters(in: .whitespacesAndNewlines)) }
                 .filter { !$0.id.isEmpty && !$0.text.isEmpty }
-            guard !question.isEmpty, options.count >= 2 else { return }
+            guard !question.isEmpty, (2...PollSchema.maxOptions).contains(options.count) else { return }
             let isQuiz = update.quiz ?? false
             state = PollState(
                 question: question,

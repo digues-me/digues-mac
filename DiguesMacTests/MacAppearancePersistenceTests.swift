@@ -17,12 +17,15 @@ struct MacAppearancePersistenceTests {
         }
         let store = AppearanceStore(defaults: defaults, photoDirectory: directory)
         #expect(store.macPalette(isDark: false) != nil)
-        store.selectMacPreset(.classic, currentlyDark: false)
+        store.settings.mode = .dark
+        if let blue = NewDesignThemeCatalog.accentOption(id: "blue") {
+            store.settings.selectAccent(blue)
+        }
         MacAppIcon.select(.ocean, in: defaults)
         let reopened = AppearanceStore(defaults: defaults, photoDirectory: directory)
-        #expect(reopened.settings.preset(isDark: false) == .classic)
+        #expect(reopened.settings.mode == .dark)
+        #expect(reopened.settings.accentId == "blue")
         #expect(reopened.macPalette(isDark: false) == nil)
-        #expect(reopened.macPalette(isDark: true) != nil)
         #expect(MacAppIcon.selected(in: defaults) == .ocean)
         #expect(NSImage(named: "AppIconOceanDock") != nil)
         MacAppIcon.select(.standard, in: defaults)

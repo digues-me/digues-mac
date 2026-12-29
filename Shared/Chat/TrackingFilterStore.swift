@@ -6,6 +6,7 @@ final class TrackingFilterStore {
     static let shared = TrackingFilterStore()
     private let key = "pastedLinkFilter"
     private let defaults: UserDefaults
+    private let sharedFileURL: URL?
     private(set) var filter: TrackingFilter? {
         didSet {
             PastedLinkCleaner.forgetReceived()
@@ -19,8 +20,9 @@ final class TrackingFilterStore {
     private var refresh: Task<Void, Never>?
     private var generation = 0
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, sharedFileURL: URL? = defaultSharedFileURL) {
         self.defaults = defaults
+        self.sharedFileURL = sharedFileURL
         if let cache = defaults.dictionary(forKey: key), let url = cache["url"] as? String,
             let text = cache["text"] as? String, let parsed = TrackingFilter(text)
         {
@@ -28,6 +30,24 @@ final class TrackingFilterStore {
             filter = parsed
             expires = cache["expires"] as? Date ?? .distantPast
         }
+    }
+
+    private static var defaultSharedFileURL: URL? {
+        #if os(iOS)
+            TrackingFilter.sharedFileURL(in: AppGroup.containerURL)
+        #else
+            nil
+        #endif
+    }
+
+    /// Copies an existing cached list into the app group container once so the share extension can read it.
+    func mirrorToAppGroupIfNeeded() {
+        guard let sharedFileURL,
+            let cache = defaults.dictionary(forKey: key),
+            let text = cache["text"] as? String,
+            !FileManager.default.fileExists(atPath: sharedFileURL.path)
+        else { return }
+        Task { await TrackingFilter.writeShared(text, to: sharedFileURL) }
     }
 
     func accountChanged(model: AppModel) {
@@ -52,6 +72,7 @@ final class TrackingFilterStore {
             defaults.removeObject(forKey: key)
             address = ""
             filter = nil
+            await TrackingFilter.writeShared(nil, to: sharedFileURL)
             return
         }
         // Core fetches it: only https on a public host, like link previews.
@@ -64,6 +85,7 @@ final class TrackingFilterStore {
         guard current == generation, model.phase == .ready(accountId: account) else { throw CancellationError() }
         expires = Date().addingTimeInterval(list.lifetime)
         defaults.set(["text": text, "expires": expires, "url": url], forKey: key)
+        await TrackingFilter.writeShared(text, to: sharedFileURL)
         filter = list
         address = url
     }

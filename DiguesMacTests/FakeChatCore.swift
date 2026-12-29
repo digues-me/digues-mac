@@ -6,12 +6,17 @@ import Testing
 /// Core double for one group chat (id 10): `send_msg` appends a new message id.
 final class FakeChatCore: CoreClient {
     private let singleContactId: Int?
+    private let isBotPeer: Bool
     private let failingContactReads: Set<Int>
     private let failingDraftRead: Bool
 
-    init(singleContactId: Int? = nil, failingContactReads: Set<Int> = [], failingDraftRead: Bool = false) {
+    init(
+        singleContactId: Int? = nil, isBotPeer: Bool = false, failingContactReads: Set<Int> = [],
+        failingDraftRead: Bool = false
+    ) {
         self.failingDraftRead = failingDraftRead
         self.singleContactId = singleContactId
+        self.isBotPeer = isBotPeer
         self.failingContactReads = failingContactReads
     }
 
@@ -42,6 +47,10 @@ final class FakeChatCore: CoreClient {
         var apps: [Int: String] = [:]
         /// Download state overrides by message id (e.g. "Available").
         var downloadStates: [Int: String] = [:]
+        var fileBytes: [Int: Int] = [:]
+        var fileNames: [Int: String] = [:]
+        var viewTypes: [Int: String] = [:]
+        var downloadedIds: [Int] = []
         var summaries: [Int: String] = [:]
         /// Emojis by contact id, by message id.
         var reactions: [Int: [Int: [String]]] = [:]
@@ -85,6 +94,10 @@ final class FakeChatCore: CoreClient {
     func setApp(_ id: Int, file: String) { state.withLock { $0.apps[id] = file } }
     /// Message `id` carries this download state (e.g. "Available").
     func setDownloadState(_ id: Int, _ downloadState: String) { state.withLock { $0.downloadStates[id] = downloadState } }
+    func setFileBytes(_ id: Int, _ bytes: Int) { state.withLock { $0.fileBytes[id] = bytes } }
+    func setFileName(_ id: Int, _ name: String) { state.withLock { $0.fileNames[id] = name } }
+    func setViewType(_ id: Int, _ viewType: String) { state.withLock { $0.viewTypes[id] = viewType } }
+    var downloadedIds: [Int] { state.withLock { $0.downloadedIds } }
     func setHTTPBlob(_ blob: String) { state.withLock { $0.httpBlob = blob } }
     func setConfig(_ key: String, _ value: String) { state.withLock { $0.configs[key] = value } }
     func setSummary(_ id: Int, _ text: String) { state.withLock { $0.summaries[id] = text } }
@@ -172,7 +185,7 @@ final class FakeChatCore: CoreClient {
             }
             json = """
                 {"id":\(singleContactId),"displayName":"Guest","address":"guest@example.org","color":"#876492","status":"","isBlocked":false,
-                 "isBot":false,"lastSeen":0}
+                 "isBot":\(isBotPeer),"lastSeen":0}
                 """
         case "get_existing_msg_ids":
             let ids = state.withLock { Set($0.ids) }
@@ -183,10 +196,13 @@ final class FakeChatCore: CoreClient {
             json = "[" + state.withLock { $0.apps.keys.sorted() }.map(String.init).joined(separator: ",") + "]"
         case "get_messages":
             let ids = params[1] as? [Int] ?? []
-            let (incoming, unencrypted, texts, reactions, apps, downloadStates, missingSender, malformedIds) = state.withLock {
+            let (
+                incoming, unencrypted, texts, reactions, apps, downloadStates, fileBytes, fileNames, viewTypes,
+                missingSender, malformedIds
+            ) = state.withLock {
                 (
-                    $0.incoming, $0.unencrypted, $0.texts, $0.reactions, $0.apps, $0.downloadStates, $0.missingSender,
-                    $0.malformedIds
+                    $0.incoming, $0.unencrypted, $0.texts, $0.reactions, $0.apps, $0.downloadStates, $0.fileBytes,
+                    $0.fileNames, $0.viewTypes, $0.missingSender, $0.malformedIds
                 )
             }
             if missingSender {
@@ -203,12 +219,18 @@ final class FakeChatCore: CoreClient {
                         }
                         var message = Self.message(
                             $0, kind: true, incoming: incoming.contains($0), text: texts[$0],
-                            showPadlock: !unencrypted.contains($0))
+                            showPadlock: !unencrypted.contains($0), viewType: viewTypes[$0] ?? "Text")
                         if let file = apps[$0] {
                             message = String(message.dropLast()) + ##","file":\##(Self.jsonString(file))}"##
                         }
                         if let downloadState = downloadStates[$0] {
                             message = String(message.dropLast()) + ##","downloadState":\##(Self.jsonString(downloadState))}"##
+                        }
+                        if let bytes = fileBytes[$0] {
+                            message = String(message.dropLast()) + ##","fileBytes":\##(bytes)}"##
+                        }
+                        if let name = fileNames[$0] {
+                            message = String(message.dropLast()) + ##","fileName":\##(Self.jsonString(name))}"##
                         }
                         return "\"\($0)\":" + Self.adding(reactions[$0], to: message)
                     }
@@ -228,7 +250,20 @@ final class FakeChatCore: CoreClient {
                 .joined(separator: ",") + "}"
         case "get_message":
             let id = params[1] as? Int ?? 0
-            json = Self.message(id, kind: false, incoming: state.withLock { $0.incoming.contains(id) })
+            let (incoming, text, file, downloadState, bytes, name, viewType) = state.withLock {
+                (
+                    $0.incoming.contains(id), $0.texts[id], $0.apps[id], $0.downloadStates[id],
+                    $0.fileBytes[id], $0.fileNames[id], $0.viewTypes[id]
+                )
+            }
+            var msg = Self.message(id, kind: false, incoming: incoming, text: text, viewType: viewType ?? "Text")
+            if let file { msg = String(msg.dropLast()) + ##","file":\##(Self.jsonString(file))}"## }
+            if let downloadState {
+                msg = String(msg.dropLast()) + ##","downloadState":\##(Self.jsonString(downloadState))}"##
+            }
+            if let bytes { msg = String(msg.dropLast()) + ##","fileBytes":\##(bytes)}"## }
+            if let name { msg = String(msg.dropLast()) + ##","fileName":\##(Self.jsonString(name))}"## }
+            json = msg
         case "get_message_summary_text":
             let id = params[1] as? Int ?? 0
             if id == 900, let draft = state.withLock({ $0.draft }) {
@@ -338,7 +373,10 @@ final class FakeChatCore: CoreClient {
             let ids = params[1] as? [Int] ?? []
             state.withLock { $0.deletedForAll.append(ids) }
             json = "null"
-        case "send_edit_request", "download_full_message":
+        case "send_edit_request":
+            json = "null"
+        case "download_full_message":
+            if let id = params[1] as? Int { state.withLock { $0.downloadedIds.append(id) } }
             json = "null"
         case "send_msg":
             if state.withLock({ $0.failingSends.contains(call) }) { throw CoreError.rpc(code: -1, message: "send failed") }
@@ -383,13 +421,14 @@ final class FakeChatCore: CoreClient {
     }
 
     private static func message(
-        _ id: Int, kind: Bool, incoming: Bool = false, text: String? = nil, showPadlock: Bool = true
+        _ id: Int, kind: Bool, incoming: Bool = false, text: String? = nil, showPadlock: Bool = true,
+        viewType: String = "Text"
     ) -> String {
         """
         {\(kind ? #""kind":"message","# : "")"id":\(id),"chatId":10,"fromId":\(incoming ? 5 : 1),"text":\(jsonString(text ?? "m\(id)")),"state":\(incoming ? 10 : 20),"timestamp":\(id),
          "sortTimestamp":\(id),"receivedTimestamp":\(id),"showPadlock":\(showPadlock),
          "sender":{"id":1,"displayName":"Me","address":"me@example.org","color":"#876492"},
-         "viewType":"Text","dimensionsWidth":0,"dimensionsHeight":0,"isInfo":false,"systemMessageType":"Unknown"}
+         "viewType":\(jsonString(viewType)),"dimensionsWidth":0,"dimensionsHeight":0,"isInfo":false,"systemMessageType":"Unknown"}
         """
     }
 }

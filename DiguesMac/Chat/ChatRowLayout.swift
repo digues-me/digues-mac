@@ -459,15 +459,15 @@ enum ChatHistoryEntry: Equatable {
     var messageId: Int? { if case .item(let item) = self { item.messageId } else { nil } }
     var messageIds: [Int] { if case .item(let item) = self { item.messageIds } else { [] } }
     var hasInlinePlayback: Bool {
-        guard case .item(.message(let message, _, _, _, _, _, let album)) = self else { return false }
+        guard case .item(.message(let message, _, _, _, _, _, let album, _, _)) = self else { return false }
         return ["Gif", "Video", "Sticker"].contains(message.viewType) || album.contains { $0.viewType == "Video" }
             || BubbleContentKind(message) == .sticker || StickerPackInstall.isPack(message.fileName)
     }
     var quote: MessageQuote? {
-        guard case .item(.message(let message, _, _, _, _, _, let album)) = self else { return nil }
+        guard case .item(.message(let message, _, _, _, _, _, let album, _, _)) = self else { return nil }
         return (album.first ?? message).quote
     }
-    var message: ChatMessage? { if case .item(.message(let m, _, _, _, _, _, _)) = self { m } else { nil } }
+    var message: ChatMessage? { if case .item(.message(let m, _, _, _, _, _, _, _, _)) = self { m } else { nil } }
 }
 
 @MainActor
@@ -674,7 +674,7 @@ struct ChatRowLayout {
             gap = 6
             height = 32
         case .item(.day(let day, _)): pill(HistoryItem.dateLabel(day), width: width, style: style)
-        case .item(.service(_, let text)): pill(text, font: MacTypography.servicePill, width: width, style: style)
+        case .item(.service(_, let text, _)): pill(text, font: MacTypography.servicePill, width: width, style: style)
         case .item(.recovered(let message)):
             isOutgoing = message.outgoing
             fill = isOutgoing ? style.outgoing : style.incoming
@@ -691,7 +691,7 @@ struct ChatRowLayout {
                 width: width, at: CGPoint(x: x, y: y))
             size = CGSize(width: max(used, body.size.width) + 28, height: y + body.size.height + 8)
             height = gap + size.height + 2
-        case .item(.message(let message, let position, let name, let avatar, let group, _, let album)):
+        case .item(.message(let message, let position, let name, let avatar, let group, _, let album, _, _)):
             editColor = options.editing ? style.accent : nil
             if !message.isLocation, message.viewType == "Text", message.quote == nil,
                 let action = MessageMarkup.meAction(message.text)

@@ -140,4 +140,24 @@ nonisolated struct TrackingFilter: Sendable {
         guard kept.count != pairs.count else { return raw }
         return String(raw[..<query]) + (kept.isEmpty ? "" : "?" + kept.joined(separator: "&")) + raw[fragment...]
     }
+
+    static let sharedFileName = "tracking-filter.txt"
+
+    static func sharedFileURL(in container: URL?) -> URL? {
+        container?.appending(path: sharedFileName)
+    }
+
+    @concurrent static func load(from url: URL?) async -> TrackingFilter? {
+        guard let url, let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        return TrackingFilter(text)
+    }
+
+    @concurrent static func writeShared(_ text: String?, to url: URL?) async {
+        guard let url else { return }
+        if let text {
+            try? text.write(to: url, atomically: true, encoding: .utf8)
+        } else {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
 }

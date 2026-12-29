@@ -10,8 +10,13 @@ enum ChatChange {
     func perform(client: any CoreClient, accountId: Int, chatId: Int) async throws {
         switch self {
         case .clear:
-            let ids = try await client.getMessageIds(accountId: accountId, chatId: chatId)
-            if !ids.isEmpty { try await client.deleteMessages(accountId: accountId, messageIds: ids) }
+            let plan = try await WebxdcNativeStore.clearHistoryPlan(client: client, accountId: accountId, chatId: chatId)
+            if !plan.deleteIds.isEmpty {
+                try await client.deleteMessages(accountId: accountId, messageIds: plan.deleteIds)
+            }
+            if plan.retainedSilentAnchors {
+                _ = try? await client.request("marknoticed_chat", [accountId, chatId], as: CoreNull.self)
+            }
         case .mute(let seconds):
             _ = try await client.request(
                 "set_chat_mute_duration", [accountId, chatId, ChatListStore.MuteDuration(seconds: seconds)],
@@ -23,5 +28,12 @@ enum ChatChange {
         case .delete:
             _ = try await client.request("delete_chat", [accountId, chatId], as: CoreNull.self)
         }
+    }
+
+    /// Accepted broadcast subscribers can still send WebXDC status updates even though `chat.canSend` is false.
+    nonisolated static func canSendWebxdcUpdate(in chat: ChatInfo?) -> Bool {
+        guard let chat else { return true }
+        if chat.canSend != false { return true }
+        return chat.chatType == "InBroadcast" && !chat.isContactRequest
     }
 }

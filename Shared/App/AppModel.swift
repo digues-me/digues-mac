@@ -142,6 +142,11 @@ final class AppModel {
                 let events = session.events
             #endif
             events.register { [weak self] in self?.notifyIfInactive($0) }
+            WebxdcStore.shared.attach(client: session.client, events: events)
+            PollStore.shared.attach(client: session.client, events: events)
+            AskStore.shared.attach(client: session.client, events: events)
+            BotConfigStore.shared.attach(client: session.client, events: events)
+            PresenceStore.shared.attach(client: session.client, events: events)
             ViewOnceReaper.shared.attach(session.client)
             events.register { ViewOnceReaper.shared.handle($0) }
             profiles.attach(session.client)
@@ -670,6 +675,7 @@ final class AppModel {
             Task { await start() }
         }
         if scenePhase == .background {
+            PresenceStore.shared.suspendAll()
             iCloudRefreshTask?.cancel()
             iCloudRefreshTask = nil
             iCloudRefreshToken = nil

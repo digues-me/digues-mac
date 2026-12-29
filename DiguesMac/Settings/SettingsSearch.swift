@@ -100,7 +100,7 @@ enum SettingsSearch {
             [
                 Option("Theme"), Option("Contacts Tab"), Option("Accent Color"),
                 Option("Chat Background", "wallpaper", related: ["Chat Wallpaper"]),
-                Option("Auto-Night Mode"), Option("Message Text Size", "font"), Option("Bubble Corner Radius"),
+                Option("Message Text Size", "font"), Option("Bubble Corner Radius"),
                 Option("Large Emoji"), Option("Autoplay GIFs"), Option("Autoplay Videos"), Option("Sticker Animations"),
                 Option("Preload link previews"), Option("Click edges to browse photos and videos"),
             ]

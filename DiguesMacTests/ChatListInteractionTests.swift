@@ -212,13 +212,13 @@ struct ChatListInteractionTests {
         }
         let screens = ProfileScreens()
         screens.appearance = AppearanceStore(defaults: defaults, photoDirectory: photos)
-        screens.appearance.settings.setChatAccent("blue", chat: "1:10")
-        screens.appearance.settings.setChatAccent("blue", chat: "11:10")
+        screens.appearance.updateChat("1:10") { $0.accentId = "blue" }
+        screens.appearance.updateChat("11:10") { $0.accentId = "blue" }
         for account in [1, 11] { defaults.set(ArchiveMode.hidden.rawValue, forKey: ArchiveMode.key(account)) }
 
         screens.forget(accountId: 1, files: nil, in: defaults)
 
-        #expect(screens.appearance.settings.chats.keys.sorted() == ["11:10"])
+        #expect(screens.appearance.settings.chatStyles.keys.sorted() == ["11:10"])
         #expect(defaults.object(forKey: ArchiveMode.key(1)) == nil)
         #expect(defaults.string(forKey: ArchiveMode.key(11)) == ArchiveMode.hidden.rawValue)
     }

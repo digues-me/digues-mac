@@ -409,7 +409,7 @@
 			repositoryURL = "https://github.com/digues-me/chatmail-swift";
 			requirement = {
 				kind = revision;
-				revision = 665e527f42e3bbd6900851a24d656dd097c4c9f8;
+				revision = 9ff2e345cb7b38aedfdb251bce13e7927ffe7d70;
 			};
 		};
 		A10000000000000000000015 /* XCRemoteSwiftPackageReference "WebRTC" */ = {

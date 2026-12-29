@@ -1,32 +1,8 @@
-import Chatmail
 import Foundation
 
 enum PastedLinkCleaner {
     static let preferenceKey = "cleanPastedLinks"
     static let receivedKey = "cleanReceivedLinks"
-
-    /// Received text with tracking removed, or nil when nothing changes. Only the display changes; core keeps the original.
-    @MainActor static func cleanedReceived(_ message: ChatMessage, enabled: Bool) -> String? {
-        message.isOutgoing || message.isInfo ? nil : cleanedShown(message.text, enabled: enabled)
-    }
-
-    /// Received text for display (quotes, previews) without tracking, or nil when nothing changes. Code stays as sent.
-    @MainActor static func cleanedShown(_ text: String, enabled: Bool) -> String? {
-        guard enabled, text.contains("://"), text.contains("?") || text.contains("/ref=") else { return nil }
-        // A row reads this many times per pass; a new filter list empties the cache.
-        let key = text
-        if let cached = receivedCache[key] { return cached }
-        let cleaned = clean(text, filter: TrackingFilterStore.shared.filter, skipping: codeRanges(text))
-        let result = cleaned == text ? nil : cleaned
-        if receivedCache.count > 500 { receivedCache.removeAll() }
-        receivedCache.updateValue(result, forKey: key)
-        return result
-    }
-
-    @MainActor private static var receivedCache: [String: String?] = [:]
-
-    /// A refreshed list may clean differently, even at the same address.
-    @MainActor static func forgetReceived() { receivedCache.removeAll() }
 
     /// Parts of `original`'s links that cleaning removes, for highlighting: whole `?name=value` / `&name=value` items.
     /// A link that changed otherwise (an unwrapped redirect, a cut path) is marked whole.
@@ -106,7 +82,7 @@ enum PastedLinkCleaner {
 
     private static let global = Rule(
         "",
-        "fbclid gclid gclsrc dclid wbraid gbraid msclkid yclid twclid ttclid li_fat_id mc_cid mc_eid igshid srsltid s_cid _hsenc _hsmi _openstat vero_conv vero_id oly_anon_id oly_enc_id",
+        "fbclid gclid gclsrc dclid wbraid gbraid msclkid yclid twclid ttclid li_fat_id mc_cid mc_eid igshid srsltid s_cid shpxid _hsenc _hsmi _openstat vero_conv vero_id oly_anon_id oly_enc_id",
         "utm_ pk_ mtm_ piwik_ hsa_")
     private static let sites = [
         Rule(
@@ -223,5 +199,52 @@ enum PastedLinkCleaner {
             if cleaned != original { result.replaceCharacters(in: match.range, with: cleaned) }
         }
         return result as String
+    }
+
+    /// Cleans shared text items when enabled and collapses duplicate page URLs (browsers hand the page as both a URL and text).
+    static func prepareShared(_ entries: [String], clean shouldClean: Bool, filter: TrackingFilter? = nil) -> [String] {
+        var result: [String] = []
+        var loneURLIndex: [LoneURLKey: Int] = [:]
+        for raw in entries {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let text = shouldClean ? clean(trimmed, filter: filter, skipping: codeRanges(trimmed)) : trimmed
+            if result.contains(text) { continue }
+            if let (key, hasQuery) = loneURLKey(for: text) {
+                if let existing = loneURLIndex[key] {
+                    // Keep the version that still carries non-tracking query parameters (e.g. a product variant).
+                    if hasQuery, loneURLKey(for: result[existing])?.hasQuery == false {
+                        result[existing] = text
+                    }
+                    continue
+                }
+                loneURLIndex[key] = result.count
+            }
+            result.append(text)
+        }
+        return result
+    }
+
+    private struct LoneURLKey: Hashable {
+        let scheme: String
+        let host: String
+        let port: Int?
+        let path: String
+        let fragment: String?
+    }
+
+    private static func loneURLKey(for text: String) -> (key: LoneURLKey, hasQuery: Bool)? {
+        guard !text.contains(where: \.isWhitespace),
+            let components = URLComponents(string: text),
+            let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https",
+            let host = components.host?.lowercased(), !host.isEmpty
+        else { return nil }
+        let hasQuery = !(components.percentEncodedQuery ?? "").isEmpty
+        return (
+            LoneURLKey(
+                scheme: scheme, host: host, port: components.port, path: components.path,
+                fragment: components.percentEncodedFragment),
+            hasQuery
+        )
     }
 }

@@ -317,12 +317,101 @@ struct PushBanner {
     let level: LockedChatNotificationLevel
 }
 
+extension ChatMessage {
+    /// Matches `BotAvatarManifest.maxArchiveBytes` (1 MiB) so the notification extension shares the same bound.
+    nonisolated static let maxSilentNativeAppBytes = 1_048_576
+
+    /// Known manifest display names and archive suffixes for silent `webxdc-native` bot packs.
+    nonisolated var hasSilentNativeAppName: Bool {
+        guard let lower = fileName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return false }
+        return lower.hasSuffix(".avatar.xdc") || lower.hasSuffix(".presence.xdc") || lower.hasSuffix(".config.xdc")
+            || lower == "bot avatar" || lower == "presence" || lower == "bot settings"
+    }
+
+    /// Core splits attachments larger than 140 KB into a small Pre-Message (`viewType == "Text"`,
+    /// `downloadState != "Done"`, `text` ending in `" [Mini App – <size>]"`) and a Post-Message.
+    /// Until downloaded, Webxdc pre-messages carry the manifest display name (e.g. "Bot Avatar") instead of
+    /// the `.xdc` filename, so detect incoming small Mini App pre-messages before `showingPendingAttachment()`.
+    /// shortcut: hides captionless bot Mini Apps <= 1 MiB while Available/InProgress until auto-download completes;
+    /// Failed downloads stay hidden only when their filename/manifest name matches a known silent pack.
+    nonisolated var isPendingWebxdcPreMessage: Bool {
+        let state = downloadState ?? "Done"
+        guard !isOutgoing,
+            ["Available", "InProgress", "Failure"].contains(state),
+            let bytes = fileBytes, bytes > 0, bytes <= Self.maxSilentNativeAppBytes
+        else { return false }
+        if state == "Failure", !hasSilentNativeAppName { return false }
+        if let lower = fileName?.lowercased(),
+            lower.hasSuffix(".avatar.xdc") || lower.hasSuffix(".presence.xdc") || lower.hasSuffix(".config.xdc")
+        {
+            return true
+        }
+        guard viewType == "Text" else { return false }
+        let suffix = /\ ?\[Mini App – [^\[\]]*\]$/
+        guard text.firstMatch(of: suffix) != nil else { return false }
+        return text.replacing(suffix, with: "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// True for incoming silent `webxdc-native` bot packs (`.avatar.xdc` / `.presence.xdc`) whether already downloaded
+    /// or still arriving as a named silent Mini App Pre-Message. Callers must still verify a 1:1 bot chat.
+    nonisolated var isSilentNativeWebxdcCandidate: Bool {
+        guard !isOutgoing else { return false }
+        if isPendingWebxdcPreMessage { return hasSilentNativeAppName }
+        guard viewType == "Webxdc", (downloadState ?? "Done") == "Done", let lower = fileName?.lowercased() else {
+            return false
+        }
+        return lower.hasSuffix(".avatar.xdc") || lower.hasSuffix(".presence.xdc") || lower.hasSuffix(".config.xdc")
+    }
+}
+
 extension MessageNotification {
+    /// True when `msgId` is an incoming silent `webxdc-native` bot pack (`presence`, `bot-avatar`, `bot-config`) in a 1:1 bot chat,
+    /// or a verified human 1:1 Live Status `.presenceV1` anchor on disk.
+    static func isSilentNativeBotApp(
+        _ chat: ChatInfo, accountId: Int, msgId: Int, client: any CoreClient
+    ) async -> Bool {
+        guard chat.chatType == "Single",
+            let message = try? await client.getMessage(accountId: accountId, messageId: msgId),
+            !message.isOutgoing
+        else { return false }
+        let isDownloadedWebxdc = message.viewType == "Webxdc" && (message.downloadState ?? "Done") == "Done"
+        guard message.isSilentNativeWebxdcCandidate || isDownloadedWebxdc else { return false }
+        let isBot =
+            (try? await client.request("get_contact", [accountId, message.fromId], as: PeerContact.self))?.isBot == true
+        if isBot {
+            if isDownloadedWebxdc, let file = message.file, FileManager.default.fileExists(atPath: file) {
+                return await Self.isSilentArchiveOnDisk(file, allowBotTypes: true)
+            }
+            return message.isSilentNativeWebxdcCandidate
+        }
+        // Human 1:1 chats: only silence verified `.presence` v1 archives on disk (never filename-only or pending pre-messages).
+        guard isDownloadedWebxdc, let file = message.file, FileManager.default.fileExists(atPath: file) else {
+            return false
+        }
+        return await Self.isSilentArchiveOnDisk(file, allowBotTypes: false)
+    }
+
+    @concurrent private nonisolated static func isSilentArchiveOnDisk(_ file: String, allowBotTypes: Bool) async -> Bool {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: file), options: .alwaysMapped),
+            let archive = StickerPackArchive(data),
+            let manifestData = archive.read("native.json", limit: 1_024),
+            String(data: manifestData, encoding: .utf8) != nil,
+            let obj = try? JSONSerialization.jsonObject(with: manifestData) as? [String: Any],
+            let schema = obj["schema"] as? Int, schema == 1,
+            let version = obj["version"] as? Int, version == 1,
+            let type = obj["type"] as? String
+        else { return false }
+        if type == "presence" { return true }
+        return allowBotTypes && (type == "bot-avatar" || type == "bot-config")
+    }
+
     /// A muted chat stays silent, except a group message quoting one of yours or mentioning you (`@name` / `@addr`),
     /// unless the profile set `ui.mute_mentions_if_muted`. The quote, not `parentId`: core points every message at
-    /// the chat's latest one.
+    /// the chat's latest one. Silent `webxdc-native` bot packs (`.avatar.xdc` / `.presence.xdc` / `.config.xdc`) never notify.
     static func notifies(_ chat: ChatInfo, accountId: Int, msgId: Int, client: any CoreClient) async throws -> Bool {
-        guard chat.isMuted else { return true }
+        if !chat.isMuted {
+            return !(await isSilentNativeBotApp(chat, accountId: accountId, msgId: msgId, client: client))
+        }
         guard chat.chatType == "Group",
             try await client.getConfig(accountId: accountId, key: "ui.mute_mentions_if_muted") != "1"
         else { return false }
@@ -377,6 +466,9 @@ extension MessageNotification {
                     let source = try? await client.getMessage(accountId: message.accountId, messageId: message.msgId)
                     let webxdcMsgId =
                         source?.systemMessageType == "WebxdcInfoMessage" ? (source?.parentId ?? message.msgId) : message.msgId
+                    if await isSilentNativeBotApp(chat, accountId: message.accountId, msgId: webxdcMsgId, client: client) {
+                        continue
+                    }
                     let appName =
                         showsBody
                         ? (try? await client.request(

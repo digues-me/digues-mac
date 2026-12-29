@@ -256,7 +256,7 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         latestCount.colors = SidebarColors(next, palette: reference)
         style.incoming = NSColor(next.bubbles.incomingFill)
         style.outgoing = NSColor(next.bubbles.outgoingFill)
-        style.outgoingGradient = next.bubbles.outgoingFillColors.map(NSColor.init)
+        style.outgoingGradient = []
         style.incomingText = NSColor(next.bubbles.incomingText)
         style.outgoingText = NSColor(next.bubbles.outgoingText)
         style.incomingMeta = NSColor(next.bubbles.incomingSecondaryText)
@@ -455,7 +455,7 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
             })
         heights = next.map { entry in
             let group: Bool
-            if case .item(.message(_, _, _, _, let column, _, _)) = entry { group = column } else { group = false }
+            if case .item(.message(_, _, _, _, let column, _, _, _, _)) = entry { group = column } else { group = false }
             let available = entry == .unread ? max(1, width - 20) : ChatRowLayout.textWidth(pane: width, group: group)
             var options = ChatRowOptions()
             if let message = entry.message {

@@ -130,7 +130,7 @@ final class ChatComposerView: NSView, NSTextViewDelegate, NSPopoverDelegate {
             case .search(let kind): token = kind.rawValue
             case .member(let member): token = member.token
             // shortcut: the Mac composer doesn't offer bot commands yet, add them when the Mac gets `/`.
-            case .command: return
+            case .command, .commandOption: return
             }
             var range = query.range
             let text = editor.string as NSString

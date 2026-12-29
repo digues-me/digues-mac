@@ -216,7 +216,30 @@ final class PeerInfoStore {
                 }
             } else {
                 if pane == .media { await ChatStore.prepareMedia(messages.prefix(Self.preparedThumbnails)) }
-                media[pane] = messages
+                if pane == .apps, !isGroup {
+                    var botBySender: [Int: Bool] = [:]
+                    var visible: [ChatMessage] = []
+                    for message in messages {
+                        if !message.isOutgoing, botBySender[message.fromId] == nil {
+                            let isBot =
+                                (try? await client.peerContact(accountId: accountId, contactId: message.fromId))?.isBot
+                                == true
+                            botBySender[message.fromId] = isBot
+                        }
+                        let isBot = botBySender[message.fromId] == true
+                        let silentBot = await WebxdcNativeStore.isSilentApp(
+                            message, client: client, accountId: accountId, knownBot: botBySender[message.fromId])
+                        let liveAnchor =
+                            silentBot
+                            ? false
+                            : await WebxdcNativeStore.isLiveStatusAnchor(
+                                message, accountId: accountId, isSingle: true, isPeerBot: isBot)
+                        if !silentBot && !liveAnchor { visible.append(message) }
+                    }
+                    media[pane] = visible
+                } else {
+                    media[pane] = messages
+                }
             }
         }
     }
@@ -384,9 +407,13 @@ final class PeerInfoStore {
 
     func clearHistory() async {
         do {
-            let ids = try await client.getMessageIds(accountId: accountId, chatId: chatId)
-            guard !ids.isEmpty else { return }
-            try await client.deleteMessages(accountId: accountId, messageIds: ids)
+            let plan = try await WebxdcNativeStore.clearHistoryPlan(client: client, accountId: accountId, chatId: chatId)
+            if !plan.deleteIds.isEmpty {
+                try await client.deleteMessages(accountId: accountId, messageIds: plan.deleteIds)
+            }
+            if plan.retainedSilentAnchors {
+                _ = try? await client.request("marknoticed_chat", [accountId, chatId], as: CoreNull.self)
+            }
         } catch {
             // The reload below shows what is left.
         }

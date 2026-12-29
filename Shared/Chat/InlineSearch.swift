@@ -33,17 +33,19 @@ struct InlineQuery: Equatable, Sendable {
     }
 }
 
-/// What `@` offers: an inline search, or a group member to mention; `/` offers a bot's commands.
+/// What `@` offers: an inline search, or a group member to mention; `/` offers a bot's commands and argument options.
 enum ComposerSuggestion: Hashable, Identifiable {
     case search(InlineQuery.Kind)
     case member(MentionRoster.Member)
     case command(BotCommand)
+    case commandOption(BotCommandOption)
 
     var id: String {
         switch self {
         case .search(let kind): "search-\(kind.rawValue)"
         case .member(let member): "member-\(member.id)"
         case .command(let command): "command-\(command.name.lowercased())"
+        case .commandOption(let option): "cmdopt-\(option.command.name.lowercased())-\(option.value.lowercased())"
         }
     }
 }

@@ -66,6 +66,7 @@ enum HistoryItem: Identifiable, Equatable {
 
     static func build(
         _ messages: [ChatMessage], isGroup: Bool, rowKeys: [Int: Int] = [:], unreadBoundary: Int? = nil,
+        liveStatusAnchorIds: Set<Int> = [], liveStatusPeerName: String = "",
         calendar: Calendar = .current
     ) -> [HistoryItem] {
         // Runs of photos and videos sent together become one album row.
@@ -88,6 +89,14 @@ enum HistoryItem: Identifiable, Equatable {
             if opensUnread { items.append(.unread) }
             if index == 0 || groups[index - 1].last.map({ !calendar.isDate($0.sortDate, inSameDayAs: day) }) == true {
                 items.append(.day(calendar.startOfDay(for: day), firstMessageId: rowKeys[first.id] ?? first.id))
+            }
+            if liveStatusAnchorIds.contains(message.id) {
+                items.append(
+                    .service(
+                        id: message.id,
+                        text: LivePresence.serviceText(isOutgoing: message.isOutgoing, peerName: liveStatusPeerName),
+                        systemImage: "dot.radiowaves.left.and.right"))
+                continue
             }
             if message.isInfo && !message.isLiveLocationStart {
                 items.append(

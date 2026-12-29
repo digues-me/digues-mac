@@ -113,18 +113,11 @@ extension NSColor {
 }
 
 extension AppearanceStore {
-    func selectMacPreset(_ preset: DiguesThemePreset, currentlyDark: Bool) {
-        var next = settings
-        next.selectedMacPresets = (next.selectedMacPresets ?? []).union([preset])
-        next.select(preset, currentlyDark: currentlyDark)
-        settings = next
-    }
-
     /// The reference palette while this appearance shows its out-of-the-box theme with nothing customised.
     func macPalette(isDark: Bool, chat: String? = nil) -> MacPalette? {
-        let preset = settings.preset(isDark: isDark)
-        guard settings.selectedMacPresets?.contains(preset) != true, preset == AppearanceSettings().preset(isDark: isDark),
-            theme(preset, chat: chat) == preset.theme
+        let style = chat.flatMap { settings.chatStyles[$0] }
+        guard settings.accentId == nil, settings.customAccentHex == nil, settings.wallpaper == nil,
+            style == nil
         else {
             return nil
         }

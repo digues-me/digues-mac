@@ -27,6 +27,9 @@ final class ChatStore {
     /// Save links (`savedMessageId` on originals, `originalMsgId` on copies in Saved Messages) by message id.
     private(set) var saveLinks: [Int: MessageSaveLink] = [:]
     private(set) var unencryptedIds: Set<Int> = []
+    private(set) var pendingWebxdcIds: Set<Int> = [] {
+        didSet { if oldValue != pendingWebxdcIds { historyItemsRevision += 1 } }
+    }
     /// The draft core holds for this chat (typed earlier, or written by a link), until a send uses it.
     private(set) var hasReadDraft = false
     private(set) var draftReadError: String?
@@ -158,7 +161,7 @@ final class ChatStore {
     private(set) var reactors: [Int: MessageReactors] = [:]
     private let client: any CoreClient
     private let reloader = Coalescer()
-    private let prepare: @MainActor (ArraySlice<ChatMessage>) async -> Void
+    private let customPrepare: (@MainActor (ArraySlice<ChatMessage>) async -> Void)?
     /// Only a visible chat may mark its messages noticed; late reloads after navigation must not.
     var isVisible = false
     /// The first load finds the first unread message, so the history opens there under "Unread Messages".
@@ -186,31 +189,110 @@ final class ChatStore {
         didSet { historyItemsRevision += 1 }
     }
     private var historyItemsRevision = 0
-    @ObservationIgnored private var cachedHistoryItems: (revision: Int, items: [HistoryItem])?
+    @ObservationIgnored private var cachedHistoryItems: (revision: Int, nativeRevision: Int, items: [HistoryItem])?
     @ObservationIgnored private var batchReloadDepth = 0
     @ObservationIgnored private var deferredBatchReload = false
 
     var historyItems: [HistoryItem] {
         let revision = historyItemsRevision
-        if let cached = cachedHistoryItems, cached.revision == revision { return cached.items }
+        let nativeRevision = WebxdcNativeStore.shared.revision
+        if let cached = cachedHistoryItems, cached.revision == revision, cached.nativeRevision == nativeRevision {
+            return cached.items
+        }
         let items = buildHistoryItems()
-        cachedHistoryItems = (revision, items)
+        cachedHistoryItems = (revision, nativeRevision, items)
         return items
+    }
+
+    private static func isSilentNativeWebxdc(
+        _ message: ChatMessage, accountId: Int, isSingle: Bool, isPeerBot: Bool, pendingWebxdcIds: Set<Int>
+    ) -> Bool {
+        guard isSingle, isPeerBot, !message.isOutgoing else { return false }
+        if pendingWebxdcIds.contains(message.id) { return true }
+        guard message.viewType == "Webxdc" else { return false }
+        if let resolution = WebxdcNativeStore.shared.resolution(accountId: accountId, messageId: message.id) {
+            if case .supported(let type) = resolution {
+                return type == .presenceV1 || type == .botAvatarV1 || type == .botConfigV1
+            }
+            return false
+        }
+        guard message.downloadState == "Done", let lower = message.fileName?.lowercased() else { return false }
+        return lower.hasSuffix(".presence.xdc") || lower.hasSuffix(".avatar.xdc") || lower.hasSuffix(".config.xdc")
+    }
+
+    func isLiveStatusAnchor(messageId: Int) -> Bool {
+        guard chat?.chatType == "Single", peer?.isBot != true,
+            let message = messages.first(where: { $0.id == messageId })
+        else { return false }
+        return WebxdcNativeStore.shared.isCachedLiveStatusAnchor(
+            message, accountId: accountId, isSingle: true, isPeerBot: false)
     }
 
     private func buildHistoryItems() -> [HistoryItem] {
         let group = chat?.chatType == "Group"
-        guard !fallbackRows.isEmpty else {
-            return HistoryItem.build(messages, isGroup: group, rowKeys: rowKeys, unreadBoundary: unreadBoundaryId)
+        let isSingle = chat?.chatType == "Single"
+        let isPeerBot = peer?.isBot == true
+        let pendingNativeIds = pendingWebxdcIds
+        var hiddenNativeParentIds: Set<Int> = []
+        var liveStatusAnchorIds: Set<Int> = []
+        if isSingle, isPeerBot {
+            for message in messages
+            where Self.isSilentNativeWebxdc(
+                message, accountId: accountId, isSingle: true, isPeerBot: true, pendingWebxdcIds: pendingNativeIds)
+            {
+                hiddenNativeParentIds.insert(message.id)
+            }
+        } else if isSingle, !isPeerBot {
+            for message in messages
+            where WebxdcNativeStore.shared.isCachedLiveStatusAnchor(
+                message, accountId: accountId, isSingle: true, isPeerBot: false)
+            {
+                liveStatusAnchorIds.insert(message.id)
+            }
         }
-        let byId = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let liveStatusPeerName = peer?.displayName ?? chat?.name ?? ""
+        var effectiveUnreadBoundary = unreadBoundaryId
+        var seenUnreadBoundary = false
+        let visibleMessages = messages.filter { message in
+            if message.id == unreadBoundaryId { seenUnreadBoundary = true }
+            let isHiddenSilentPill =
+                isSingle && message.systemMessageType == "WebxdcInfoMessage"
+                && message.parentId.map { parentId in
+                    if isPeerBot {
+                        return hiddenNativeParentIds.contains(parentId)
+                            || WebxdcNativeStore.shared.nativeType(accountId: accountId, messageId: parentId)?.isSilent
+                                == true
+                    }
+                    return liveStatusAnchorIds.contains(parentId)
+                } == true
+            let hidden =
+                isHiddenSilentPill
+                || Self.isSilentNativeWebxdc(
+                    message, accountId: accountId, isSingle: isSingle, isPeerBot: isPeerBot,
+                    pendingWebxdcIds: pendingNativeIds)
+            if hidden, seenUnreadBoundary, effectiveUnreadBoundary == message.id {
+                effectiveUnreadBoundary = nil
+            } else if !hidden, seenUnreadBoundary, effectiveUnreadBoundary == nil {
+                effectiveUnreadBoundary = message.id
+            }
+            return !hidden
+        }
+        guard !fallbackRows.isEmpty else {
+            return HistoryItem.build(
+                visibleMessages, isGroup: group, rowKeys: rowKeys, unreadBoundary: effectiveUnreadBoundary,
+                liveStatusAnchorIds: liveStatusAnchorIds, liveStatusPeerName: liveStatusPeerName)
+        }
+        let byId = Dictionary(visibleMessages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var items: [HistoryItem] = []
         var run: [ChatMessage] = []
         var lastDay: Date?
         func appendRun() {
             // build never opens a run with the separator; here a recovered row is already above it.
-            if !items.isEmpty, let boundary = unreadBoundaryId, run.first?.id == boundary { items.append(.unread) }
-            for item in HistoryItem.build(run, isGroup: group, rowKeys: rowKeys, unreadBoundary: unreadBoundaryId) {
+            if !items.isEmpty, let boundary = effectiveUnreadBoundary, run.first?.id == boundary { items.append(.unread) }
+            for item in HistoryItem.build(
+                run, isGroup: group, rowKeys: rowKeys, unreadBoundary: effectiveUnreadBoundary,
+                liveStatusAnchorIds: liveStatusAnchorIds, liveStatusPeerName: liveStatusPeerName)
+            {
                 if case .day(let day, _) = item {
                     if day == lastDay { continue }
                     lastDay = day
@@ -229,7 +311,7 @@ final class ChatStore {
                 items.append(.recovered(recovered))
             }
         }
-        run.append(contentsOf: messages.filter { !page.contains($0.id) })
+        run.append(contentsOf: visibleMessages.filter { !page.contains($0.id) })
         appendRun()
         return items
     }
@@ -315,13 +397,23 @@ final class ChatStore {
         prepareMedia: (@MainActor (ArraySlice<ChatMessage>) async -> Void)? = nil,
         linkPreviewDefaults: UserDefaults = .standard, draftDirectory: URL = ChatStore.pendingDraftDirectory
     ) {
-        prepare = prepareMedia ?? { await ChatStore.prepareMedia($0, accountId: accountId) }
+        customPrepare = prepareMedia
         self.linkPreviewDefaults = linkPreviewDefaults
         self.draftDirectory = draftDirectory
         self.client = client
         self.accountId = accountId
         self.chatId = chatId
         self.includedId = messageId
+    }
+
+    private func prepare(_ messages: ArraySlice<ChatMessage>) async {
+        if let customPrepare {
+            await customPrepare(messages)
+        } else {
+            await ChatStore.prepareMedia(
+                messages, accountId: accountId, isOneToOneBotChat: isOneToOneBotChat,
+                suppressesLinkPreviews: isWebxdcNativeBotChat, client: client)
+        }
     }
 
     /// The profile's message files folder; nil when core can't say.
@@ -388,7 +480,8 @@ final class ChatStore {
                 LinkPreviewStore.setHidden(false, accountId: accountId, messageId: pendingId, in: linkPreviewDefaults)
             }
         }
-        let image = linkPreview.flatMap { preview in
+        let effectiveLinkPreview = isWebxdcNativeBotChat ? nil : linkPreview
+        let image = effectiveLinkPreview.flatMap { preview in
             preview.imageFile.map { LinkPreviewStore.directory.appendingPathComponent($0) }
                 .map { (file: $0, width: Int(preview.imageWidth), height: Int(preview.imageHeight)) }
         }
@@ -440,6 +533,20 @@ final class ChatStore {
         }
     }
 
+    /// Sends a standalone bot command (such as `/config`) without clearing the user's unsent composer draft.
+    @discardableResult
+    func sendAuxiliaryCommand(_ text: String) async -> Bool {
+        guard chat?.canSend == true, chat?.isContactRequest != true else { return false }
+        do {
+            _ = try await sendMessage(fragment: nil, data: MessageData(text: text))
+            reload()
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
     /// Core accepts a text-only quote or a reference to the complete message. An id takes precedence over quotedText.
     private struct FragmentMessage: Encodable, Sendable {
         let data: MessageData
@@ -480,7 +587,15 @@ final class ChatStore {
         -> [OutgoingAttachment]
     {
         var sent = 0
-        if !attachments.isEmpty { scrollToNewestRevision += 1 }
+        if !attachments.isEmpty {
+            scrollToNewestRevision += 1
+            PresenceStore.shared.publish(kind: .uploading, accountId: accountId, chatId: chatId)
+        }
+        defer {
+            if !attachments.isEmpty {
+                PresenceStore.shared.publish(kind: .idle, accountId: accountId, chatId: chatId)
+            }
+        }
         resetPage(to: nil)  // What is sent belongs after the newest message.
         let batching = attachments.count > 1
         if batching { batchReloadDepth += 1 }
@@ -769,6 +884,19 @@ final class ChatStore {
 
     var isPrivateChat: Bool {
         chat?.isSelfTalk == true || chat?.isDeviceChat == true
+    }
+
+    var isOneToOneBotChat: Bool {
+        guard let chat, chat.chatType == "Single", !chat.isSelfTalk, !chat.isDeviceChat else { return false }
+        return peer?.isBot == true
+    }
+
+    /// True when this is a 1:1 chat with a bot that supports `webxdc-native`.
+    var isWebxdcNativeBotChat: Bool {
+        guard isOneToOneBotChat else { return false }
+        return PresenceStore.shared.hasNativeSupport(accountId: accountId, chatId: chatId)
+            || BotAvatarStore.shared.avatar(accountId: accountId, chatId: chatId) != nil
+            || BotConfigStore.shared.latestMessageId(accountId: accountId, chatId: chatId) != nil
     }
 
     func canDeleteForAll(_ message: ChatMessage) -> Bool {
@@ -1186,6 +1314,7 @@ final class ChatStore {
             var fetched: [Int: ChatMessage] = reuse ? previous : [:]
             var fetchedSaveLinks: [Int: MessageSaveLink] = reuse ? saveLinks : [:]
             var fetchedUnencryptedIds: Set<Int> = reuse ? unencryptedIds : []
+            var fetchedPendingWebxdcIds: Set<Int> = reuse ? pendingWebxdcIds : []
             var fallbacks: [Int: RecoveredMessage] = reuse ? fallbackRows.filter { page.contains($0.key) } : [:]
             let missing = page.filter { fetched[$0] == nil && fallbacks[$0] == nil }
             let chunks: [[Int]] = stride(from: 0, to: missing.count, by: Self.messageFetchChunkSize).map { start in
@@ -1219,6 +1348,11 @@ final class ChatStore {
                 guard let value = loadedById[id] else { continue }
                 switch value {
                 case .message(let message, let saveLink, let isEncrypted):
+                    if message.isPendingWebxdcPreMessage {
+                        fetchedPendingWebxdcIds.insert(id)
+                    } else {
+                        fetchedPendingWebxdcIds.remove(id)
+                    }
                     fetched[id] = message.showingPendingAttachment()
                     if saveLink.savedMessageId != nil || saveLink.originalMsgId != nil {
                         fetchedSaveLinks[id] = saveLink
@@ -1235,6 +1369,7 @@ final class ChatStore {
                         fetched[id] = cached
                         if let link = saveLinks[id] { fetchedSaveLinks[id] = link }
                         if unencryptedIds.contains(id) { fetchedUnencryptedIds.insert(id) }
+                        if pendingWebxdcIds.contains(id) { fetchedPendingWebxdcIds.insert(id) }
                     } else {
                         fallbacks[id] = await fallbackMessage(id, chat: chat) ?? fallbackRows[id]
                     }
@@ -1306,6 +1441,7 @@ final class ChatStore {
             self.quoteSpoilerState = nextQuoteSpoilers
             self.saveLinks = fetchedSaveLinks.filter { loadedIds.contains($0.key) }
             self.unencryptedIds = fetchedUnencryptedIds.intersection(loadedIds)
+            self.pendingWebxdcIds = fetchedPendingWebxdcIds.intersection(loadedIds)
             hasNewer = range.upperBound < ids.count
             newestId = ids.last
             hasOlder = range.lowerBound > 0

@@ -93,13 +93,13 @@ struct ChatLocationTests {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let sharing = LocationSharing(defaults: defaults, followsGPS: false)
+        let sharing = LocationSharing(defaults: defaults, followsGPS: false, isEnabled: true)
         let core = LocationCore()
         await sharing.attach(core)
         try await sharing.start(accountId: 1, chatId: 10, for: 900)
         try await sharing.start(accountId: 2, chatId: 10, for: 3600)
         try await sharing.stop(accountId: 1, chatId: 10)
-        let restored = LocationSharing(defaults: defaults, followsGPS: false)
+        let restored = LocationSharing(defaults: defaults, followsGPS: false, isEnabled: true)
         #expect(restored.until(accountId: 1, chatId: 10) == nil)
         #expect(restored.until(accountId: 2, chatId: 10) != nil)
         #expect(await core.streams == [[1, 10, 900], [2, 10, 3600], [1, 10, 0]])
