@@ -57,6 +57,8 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
     private var eventToken: UUID?
     private var loops: [ObservationLoop] = []
     private var archivedLoop: ObservationLoop?
+    private var cleansReceived = UserDefaults.standard.bool(forKey: PastedLinkCleaner.receivedKey)
+    private var filterRevision = TrackingFilterStore.shared.revision
     private var searchTask: Task<Void, Never>?
     private var contactOpenTask: Task<Void, Never>?
 
@@ -180,7 +182,11 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
             ObservationLoop { [weak self] in self?.applyLoaded() },
             ObservationLoop { [weak self] in self?.applyUnread() },
             ObservationLoop { [weak self] in self?.applySearchState() },
+            ObservationLoop { [weak self] in self?.applyLinkFilterChange() },
         ]
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(linkPreferencesChanged), name: UserDefaults.didChangeNotification,
+            object: UserDefaults.standard)
         store.reload()
         store.refreshConnectivity()
     }
@@ -188,11 +194,28 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
     required init?(coder: NSCoder) { nil }
 
     isolated deinit {
+        NotificationCenter.default.removeObserver(self, name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
         if let eventToken { session.macEvents.unregister(eventToken) }
         for loop in loops { loop.cancel() }
         archivedLoop?.cancel()
         searchTask?.cancel()
         contactOpenTask?.cancel()
+    }
+
+    @objc nonisolated private func linkPreferencesChanged() {
+        Task { @MainActor [weak self] in self?.applyLinkFilterChange() }
+    }
+
+    private func applyLinkFilterChange() {
+        let cleans = UserDefaults.standard.bool(forKey: PastedLinkCleaner.receivedKey)
+        let revision = TrackingFilterStore.shared.revision
+        guard cleans != cleansReceived || revision != filterRevision else { return }
+        cleansReceived = cleans
+        filterRevision = revision
+        PastedLinkCleaner.forgetReceived()
+        guard isViewLoaded else { return }
+        tableView.reloadData()
+        restoreSelection(notify: false)
     }
 
     func whenLoaded(_ handler: @escaping @MainActor () -> Void) {

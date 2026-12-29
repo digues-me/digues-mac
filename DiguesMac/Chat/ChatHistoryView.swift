@@ -76,6 +76,8 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
     private var displayedNewest = true
     private var lastOldEdge: Int?
     private var lastNewEdge: Int?
+    private var cleansReceived = UserDefaults.standard.bool(forKey: PastedLinkCleaner.receivedKey)
+    private var filterRevision = TrackingFilterStore.shared.revision
 
     init(store: ChatStore) {
         self.store = store
@@ -238,6 +240,12 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
 
     @objc private func preferencesChanged() {
         if !LinkPreviewStore.isEnabled { LinkPreviewStore.cancelAll() }
+        let cleans = UserDefaults.standard.bool(forKey: PastedLinkCleaner.receivedKey)
+        if cleans != cleansReceived {
+            cleansReceived = cleans
+            PastedLinkCleaner.forgetReceived()
+            cache.removeAll()
+        }
         applyTheme()
         update()
     }
@@ -414,7 +422,7 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
             next.append(.item(item))
         }
         let anchor = saved ?? self.anchor()
-        let old = entries, oldCache = cache, oldHeights = heights
+        let old = entries, oldHeights = heights
         let newestWasLoaded = displayedNewest
         let appended: ArraySlice<ChatHistoryEntry>
         if newestWasLoaded, !store.hasNewer, let last = old.last?.id, last != next.last?.id,
@@ -443,7 +451,18 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         var newCache: [String: Measured] = [:]
         var needsRebind: Set<String> = []
         let largeEmoji = MediaPreferences.showsLargeEmoji
-        let previews = LinkPreviewStore.isEnabled
+        let previews = LinkPreviewStore.isEnabled && !store.isWebxdcNativeBotChat
+        let cleans = UserDefaults.standard.bool(forKey: PastedLinkCleaner.receivedKey)
+        let currentFilterRevision = TrackingFilterStore.shared.revision
+        let oldCache: [String: Measured]
+        if cleans != cleansReceived || currentFilterRevision != filterRevision {
+            cleansReceived = cleans
+            filterRevision = currentFilterRevision
+            PastedLinkCleaner.forgetReceived()
+            oldCache = [:]
+        } else {
+            oldCache = cache
+        }
         let calls = store.calls
         let reactors = store.reactors
         // shortcut: a quote of our own message outside the loaded page keeps core's "Me", until quotes carry a sender id.
@@ -469,11 +488,13 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
                 }
                 options.call = calls[message.id]
                 for id in entry.messageIds { options.reactors[id] = reactors[id] }
+                let shownText = PastedLinkCleaner.cleanedReceived(message, enabled: cleans) ?? message.text
                 options.editing = editingId.map { entry.messageIds.contains($0) } ?? false
                 options.revealed = revealed.contains(message.id)
-                options.query = !searchQuery.isEmpty && message.text.localizedStandardContains(searchQuery) ? searchQuery : ""
+                options.query = !searchQuery.isEmpty && shownText.localizedStandardContains(searchQuery) ? searchQuery : ""
                 options.selected = selectedHit == message.id
                 options.largeEmoji = largeEmoji
+                options.cleanReceivedLinks = cleans
                 if message.sender.id == 1 { options.selfName = selfName() }
                 if let id = entry.quote?.messageId, ownIds.contains(id) { options.quotedSelfName = selfName() }
                 if let quote = entry.quote, quote.image == nil, let id = quote.messageId,
@@ -492,7 +513,7 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
                         accountId: store.accountId, messageId: message.id,
                         in: store.linkPreviewDefaults)
                 {
-                    if let url = MessageLinks.firstWebURL(in: message.text), !LinkPreviewStore.hasFailed(url) {
+                    if let url = MessageLinks.firstWebURL(in: shownText), !LinkPreviewStore.hasFailed(url) {
                         options.preview = url
                         if let warm = LinkPreviewStore.warm(url) {
                             options.linkPreview = warm

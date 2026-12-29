@@ -169,7 +169,8 @@ final class ChatComposition {
     }
 
     private var sendsLinkPreviews: Bool {
-        store.linkPreviewDefaults.object(forKey: LinkPreviewStore.sendEnabledKey) as? Bool ?? true
+        !store.isWebxdcNativeBotChat
+            && (store.linkPreviewDefaults.object(forKey: LinkPreviewStore.sendEnabledKey) as? Bool ?? true)
     }
 
     var typedURL: URL? {
@@ -343,14 +344,15 @@ final class ChatComposition {
 
     func sendAttachments(caption: String) {
         guard canSend, !attachments.isEmpty else { return }
-        self.caption = caption
+        let cleaned = PastedLinkCleaner.cleanOutgoing(caption)
+        self.caption = cleaned
         sending = true
         error = nil
         let batch = attachments, quote = attachmentQuote, fragment = attachmentFragment, version = attachmentRevision
         let destination = store
         _ = enqueue { [self] in
             let remaining = await destination.send(
-                batch, caption: caption.isEmpty ? nil : caption, quoting: quote, fragment: fragment)
+                batch, caption: cleaned.isEmpty ? nil : cleaned, quoting: quote, fragment: fragment)
             let sent = batch.count - remaining.count
             attachments = remaining
             if sent > 0 { attachmentQuote = nil; attachmentFragment = nil }

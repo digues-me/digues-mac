@@ -3,6 +3,12 @@ import Chatmail
 import WebKit
 
 @MainActor final class WebxdcWindow: NSWindowController, NSWindowDelegate {
+    enum OpenDecision: Equatable {
+        case open
+        case scrollToMessage(Int)
+        case ignore
+    }
+
     private static var instances: [WebxdcStore.Key: WebxdcWindow] = [:]
     private let key: WebxdcStore.Key
     private let session: CoreSession
@@ -10,17 +16,63 @@ import WebKit
     private var startTask: Task<Void, Never>?
     private var shareTask: Task<Void, Never>?
 
+    /// Defensive guard shared by every entry point that tries to open a WebXDC window.
+    static func openDecision(
+        message: ChatMessage,
+        isOneToOneBotChat: Bool,
+        nativeResolution: WebxdcNativeStore.Resolution?,
+        webxdcInfo: WebxdcInfo?,
+        pollState: PollState?
+    ) -> OpenDecision {
+        let state = message.downloadState ?? "Done"
+        if state == "InProgress" || state == "Available" || state == "Failure" { return .ignore }
+        if case .supported(let type) = nativeResolution, type.isSilent { return .ignore }
+        if !message.isOutgoing, isOneToOneBotChat, message.viewType == "Webxdc",
+            !StickerPackInstall.isPack(message.fileName)
+        {
+            guard let nativeResolution else { return .ignore }
+            if case .supported(let type) = nativeResolution {
+                if type.isSilent { return .ignore }
+                if type == .askV1 { return .scrollToMessage(message.id) }
+            }
+        }
+        if PollSchema.isDiguesPoll(webxdcInfo), pollState == nil { return .ignore }
+        return .open
+    }
+
     @discardableResult
-    static func open(session: CoreSession, accountId: Int, message: ChatMessage, dataStore: WKWebsiteDataStore? = nil)
-        -> WebxdcWindow
-    {
+    static func open(
+        session: CoreSession,
+        accountId: Int,
+        message: ChatMessage,
+        href: String? = nil,
+        isOneToOneBotChat: Bool = false,
+        onScrollToMessage: ((Int) -> Void)? = nil,
+        dataStore: WKWebsiteDataStore? = nil
+    ) -> WebxdcWindow? {
+        let decision = openDecision(
+            message: message,
+            isOneToOneBotChat: isOneToOneBotChat,
+            nativeResolution: WebxdcNativeStore.shared.resolution(accountId: accountId, messageId: message.id),
+            webxdcInfo: WebxdcStore.shared.info(accountId: accountId, messageId: message.id),
+            pollState: PollStore.shared.state(accountId: accountId, messageId: message.id))
+        switch decision {
+        case .ignore:
+            return nil
+        case .scrollToMessage(let id):
+            onScrollToMessage?(id)
+            return nil
+        case .open:
+            break
+        }
         let key = WebxdcStore.Key(accountId: accountId, messageId: message.id)
         if let existing = instances[key] {
+            if let href { existing.page.navigate(to: href) }
             existing.present()
             return existing
         }
         let controller = WebxdcWindow(
-            key: key, session: session, fallback: WebxdcBubble.fallbackTitle(message), dataStore: dataStore)
+            key: key, session: session, fallback: WebxdcBubble.fallbackTitle(message), href: href, dataStore: dataStore)
         instances[key] = controller
         controller.present()
         return controller
@@ -32,7 +84,9 @@ import WebKit
         for controller in instances.values { controller.close() }
     }
 
-    private init(key: WebxdcStore.Key, session: CoreSession, fallback: String, dataStore: WKWebsiteDataStore?) {
+    private init(
+        key: WebxdcStore.Key, session: CoreSession, fallback: String, href: String?, dataStore: WKWebsiteDataStore?
+    ) {
         self.key = key
         self.session = session
         page = WebxdcPage(
@@ -78,7 +132,7 @@ import WebKit
                 }
                 try Task.checkCancellation()
                 self?.window?.title = info.name
-                try await page.load(info: info)
+                try await page.load(info: info, href: href)
             } catch {
                 if !Task.isCancelled { page.onFailure?(error) }
             }

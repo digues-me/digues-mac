@@ -526,6 +526,7 @@ struct ChatRowOptions: Equatable {
     var selected = false
     var editing = false
     var largeEmoji = true
+    var cleanReceivedLinks = false
     /// The profile's own name for our `/me` actions; core calls the self contact "Me".
     var selfName: String?
     var voice = ChatBubbleVoice.Options()
@@ -693,8 +694,10 @@ struct ChatRowLayout {
             height = gap + size.height + 2
         case .item(.message(let message, let position, let name, let avatar, let group, _, let album, _, _)):
             editColor = options.editing ? style.accent : nil
+            let displayedText =
+                PastedLinkCleaner.cleanedReceived(message, enabled: options.cleanReceivedLinks) ?? message.text
             if !message.isLocation, message.viewType == "Text", message.quote == nil,
-                let action = MessageMarkup.meAction(message.text)
+                let action = MessageMarkup.meAction(displayedText)
             {
                 actionCloud(message, action: action, width: width, group: group, style: style, options: options)
                 return
@@ -737,7 +740,9 @@ struct ChatRowLayout {
                 used = max(used, title.size.width)
             }
             if let quote = entry.quote {
-                let content = MessageMarkup.preview(quote.text).replacingOccurrences(of: "\n", with: " ")
+                let quoteText =
+                    PastedLinkCleaner.cleanedShown(quote.text, enabled: options.cleanReceivedLinks) ?? quote.text
+                let content = MessageMarkup.preview(quoteText).replacingOccurrences(of: "\n", with: " ")
                 let author =
                     quote.overrideSenderName ?? options.quotedSelfName ?? quote.authorDisplayName ?? String(localized: "Reply")
                 let tint =
@@ -762,7 +767,7 @@ struct ChatRowLayout {
                 y += height + 8
                 used = max(used, box.width)
             }
-            var caption = message.text
+            var caption = displayedText
             let download = message.downloadState ?? "Done"
             let ready = message.file != nil && download == "Done"
             let icon = download == "InProgress" ? "ellipsis" : "arrow.down"
