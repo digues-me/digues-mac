@@ -11,6 +11,8 @@ import Observation
     private var states: [WebxdcStore.Key: AskReducedState] = [:]
     private var drafts: [WebxdcStore.Key: AskDraft] = [:]
     private var errors: [WebxdcStore.Key: String] = [:]
+    private var expandedDetails: [WebxdcStore.Key: Set<String>] = [:]
+    private var expandedResolvedCards: Set<WebxdcStore.Key> = []
     @ObservationIgnored private var lastSerials: [WebxdcStore.Key: Int] = [:]
     @ObservationIgnored private var accessOrder: [WebxdcStore.Key] = []
     @ObservationIgnored private var loads: [WebxdcStore.Key: Coalescer] = [:]
@@ -29,6 +31,8 @@ import Observation
         states.removeAll()
         drafts.removeAll()
         errors.removeAll()
+        expandedDetails.removeAll()
+        expandedResolvedCards.removeAll()
         lastSerials.removeAll()
         accessOrder.removeAll()
         loads.removeAll()
@@ -44,6 +48,8 @@ import Observation
         states = states.filter { $0.key.accountId != accountId }
         drafts = drafts.filter { $0.key.accountId != accountId }
         errors = errors.filter { $0.key.accountId != accountId }
+        expandedDetails = expandedDetails.filter { $0.key.accountId != accountId }
+        expandedResolvedCards = expandedResolvedCards.filter { $0.accountId != accountId }
         lastSerials = lastSerials.filter { $0.key.accountId != accountId }
         accessOrder.removeAll { $0.accountId == accountId }
         loads = loads.filter { $0.key.accountId != accountId }
@@ -62,6 +68,8 @@ import Observation
             let evicted = accessOrder.remove(at: evictIndex)
             states.removeValue(forKey: evicted)
             errors.removeValue(forKey: evicted)
+            expandedDetails.removeValue(forKey: evicted)
+            expandedResolvedCards.remove(evicted)
             lastSerials.removeValue(forKey: evicted)
             loads.removeValue(forKey: evicted)
             generations.removeValue(forKey: evicted)
@@ -74,6 +82,34 @@ import Observation
 
     func errorMessage(accountId: Int, messageId: Int) -> String? {
         errors[WebxdcStore.Key(accountId: accountId, messageId: messageId)]
+    }
+
+    func expandedDetailKeys(accountId: Int, messageId: Int) -> Set<String> {
+        expandedDetails[WebxdcStore.Key(accountId: accountId, messageId: messageId)] ?? []
+    }
+
+    func toggleDetailsExpanded(accountId: Int, messageId: Int, detailKey: String = "root") {
+        let key = WebxdcStore.Key(accountId: accountId, messageId: messageId)
+        var set = expandedDetails[key] ?? []
+        if set.contains(detailKey) {
+            set.remove(detailKey)
+        } else {
+            set.insert(detailKey)
+        }
+        expandedDetails[key] = set.isEmpty ? nil : set
+    }
+
+    func isResolvedCardExpanded(accountId: Int, messageId: Int) -> Bool {
+        expandedResolvedCards.contains(WebxdcStore.Key(accountId: accountId, messageId: messageId))
+    }
+
+    func toggleResolvedCardExpanded(accountId: Int, messageId: Int) {
+        let key = WebxdcStore.Key(accountId: accountId, messageId: messageId)
+        if expandedResolvedCards.contains(key) {
+            expandedResolvedCards.remove(key)
+        } else {
+            expandedResolvedCards.insert(key)
+        }
     }
 
     func draft(accountId: Int, messageId: Int, seq: Int) -> AskDraft {
@@ -159,6 +195,21 @@ import Observation
             errors[key] = String(localized: "Reply is too long to send")
             return false
         }
+
+        return await sendEncodedAction(encoded, key: key, current: current, snapshot: snapshot, client: client)
+    }
+
+    @discardableResult
+    func dismiss(accountId: Int, messageId: Int, expectedSeq: Int) async -> Bool {
+        let key = WebxdcStore.Key(accountId: accountId, messageId: messageId)
+        guard let client,
+            let current = states[key],
+            let snapshot = current.snapshot,
+            snapshot.seq == expectedSeq,
+            snapshot.state == .open,
+            current.pendingAction == nil,
+            let encoded = AskReducer.encodeDismiss(snapshot: snapshot)
+        else { return false }
 
         return await sendEncodedAction(encoded, key: key, current: current, snapshot: snapshot, client: client)
     }

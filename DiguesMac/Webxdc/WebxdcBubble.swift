@@ -22,6 +22,8 @@ struct WebxdcBubble: Equatable {
     let nativeCard: NativeCard?
     let askDraft: AskDraft?
     let askError: String?
+    let askExpandedDetails: Set<String>
+    let askResolvedExpanded: Bool
     let canSend: Bool
     let isOneToOneBotChat: Bool
     let botIdentity: BotConfigCardView.BotIdentity?
@@ -68,10 +70,14 @@ struct WebxdcBubble: Equatable {
                     nativeCard = .ask(reduced)
                     askDraft = askStore.draft(accountId: accountId, messageId: messageId, seq: snapshot.seq)
                     askError = askStore.errorMessage(accountId: accountId, messageId: messageId)
+                    askExpandedDetails = askStore.expandedDetailKeys(accountId: accountId, messageId: messageId)
+                    askResolvedExpanded = askStore.isResolvedCardExpanded(accountId: accountId, messageId: messageId)
                 } else {
                     nativeCard = nil
                     askDraft = nil
                     askError = nil
+                    askExpandedDetails = []
+                    askResolvedExpanded = false
                 }
             case .botConfigV1:
                 if let reduced = BotConfigStore.shared.state(accountId: accountId, messageId: messageId),
@@ -83,15 +89,21 @@ struct WebxdcBubble: Equatable {
                 }
                 askDraft = nil
                 askError = nil
+                askExpandedDetails = []
+                askResolvedExpanded = false
             case .presenceV1, .botAvatarV1:
                 nativeCard = .silent(type)
                 askDraft = nil
                 askError = nil
+                askExpandedDetails = []
+                askResolvedExpanded = false
             }
         } else {
             nativeCard = nil
             askDraft = nil
             askError = nil
+            askExpandedDetails = []
+            askResolvedExpanded = false
         }
     }
 
@@ -118,6 +130,8 @@ extension ChatRowLayout {
                 state: state,
                 draft: app.askDraft ?? AskDraft(seq: snapshot.seq),
                 errorText: app.askError,
+                expandedDetails: app.askExpandedDetails,
+                isResolvedExpanded: app.askResolvedExpanded,
                 canSend: app.canSend,
                 isOutgoing: isOutgoing,
                 at: origin,

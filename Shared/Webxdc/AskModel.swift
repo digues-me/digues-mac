@@ -246,11 +246,22 @@ enum AskReducer {
     nonisolated static let maxBatchQuestions = 4
     nonisolated static let maxTitleCodePoints = 80
     nonisolated static let maxPromptCodePoints = 500
-    nonisolated static let maxDetailsCodePoints = 500
+    nonisolated static let maxDetailsCodePoints = 4_000
     nonisolated static let maxOptionLabelCodePoints = 60
     nonisolated static let maxOptionDescriptionCodePoints = 120
     nonisolated static let maxAnswerTextCodePoints = 500
     nonisolated static let maxBatchAnswerTextCodePoints = 200
+
+    /// Returns true when `details` is long enough to start collapsed (more than 4 lines or > 180 characters).
+    nonisolated static func isDetailsCollapsible(_ text: String) -> Bool {
+        if text.count > 180 { return true }
+        var newlineCount = 0
+        for scalar in text.unicodeScalars where scalar == "\n" {
+            newlineCount += 1
+            if newlineCount >= 4 { return true }
+        }
+        return false
+    }
 
     /// ASCII matching `^[A-Za-z0-9_-]{1,32}$`.
     nonisolated static func isValidId(_ value: String) -> Bool {

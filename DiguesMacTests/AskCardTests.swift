@@ -181,6 +181,58 @@ struct AskCardTests {
         #expect(!AskCardView.isTextInputResponder(NSTextView()))
     }
 
+    @Test func longDetailsCollapseByDefaultAndExpandToFullHeight() throws {
+        let longDetails = Array(repeating: "• Rule line describing behavior for the assistant.", count: 16).joined(
+            separator: "\n")
+        let snapshot = AskSnapshot(
+            v: 1, seq: 1, state: .open, kind: .approval, title: "Update bot rules",
+            prompt: "Update RULES.md?", details: longDetails, selection: .single,
+            options: [
+                AskOption(id: "approve", label: "Approve", description: nil, style: .primary),
+                AskOption(id: "deny", label: "Deny", description: nil, style: .destructive),
+            ],
+            allowFreeText: false)
+        let state = AskReducedState(snapshot: snapshot, pendingAction: nil)
+        let style = ChatRowStyle()
+        let collapsed = try #require(
+            AskCardView.measure(
+                accountId: 1, messageId: 10, state: state, draft: AskDraft(seq: 1), errorText: nil,
+                expandedDetails: [], isResolvedExpanded: false,
+                canSend: true, isOutgoing: false, at: .zero, maxWidth: 340, style: style))
+        let expanded = try #require(
+            AskCardView.measure(
+                accountId: 1, messageId: 10, state: state, draft: AskDraft(seq: 1), errorText: nil,
+                expandedDetails: ["root"], isResolvedExpanded: false,
+                canSend: true, isOutgoing: false, at: .zero, maxWidth: 340, style: style))
+        #expect(expanded.rect.height > collapsed.rect.height + 100)
+    }
+
+    @Test func resolvedCardIsCompactByDefaultAndExpandsOnDemand() throws {
+        let snapshot = AskSnapshot(
+            v: 1, seq: 2, state: .answered, kind: .approval, title: "Update bot rules",
+            prompt: "Update RULES.md?", details: "Line 1\nLine 2\nLine 3", selection: .single,
+            options: [
+                AskOption(id: "approve", label: "Approve", description: nil, style: .primary),
+                AskOption(id: "deny", label: "Deny", description: nil, style: .destructive),
+            ],
+            allowFreeText: false, answer: AskAnswer(options: ["approve"], text: nil))
+        let state = AskReducedState(snapshot: snapshot, pendingAction: nil)
+        let style = ChatRowStyle()
+        let compact = try #require(
+            AskCardView.measure(
+                accountId: 1, messageId: 11, state: state, draft: AskDraft(seq: 2), errorText: nil,
+                expandedDetails: [], isResolvedExpanded: false,
+                canSend: true, isOutgoing: false, at: .zero, maxWidth: 340, style: style))
+        let expanded = try #require(
+            AskCardView.measure(
+                accountId: 1, messageId: 11, state: state, draft: AskDraft(seq: 2), errorText: nil,
+                expandedDetails: [], isResolvedExpanded: true,
+                canSend: true, isOutgoing: false, at: .zero, maxWidth: 340, style: style))
+        #expect(compact.rect.height < 80)
+        #expect(compact.statusText == nil)
+        #expect(expanded.rect.height > compact.rect.height + 100)
+    }
+
     private static let singleOpenJSON = """
         [{
             "serial": 1,

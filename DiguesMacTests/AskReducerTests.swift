@@ -205,6 +205,31 @@ struct AskReducerTests {
                 snapshot: batch) == nil)
     }
 
+    @Test func acceptsLongDetailsUpTo4000CodePointsAndFlagsCollapsible() throws {
+        let longDetails = String(repeating: "a", count: 4_000)
+        let validPayload: [String: AskJSONValue] = [
+            "v": .integer(1),
+            "seq": .integer(1),
+            "state": .string("open"),
+            "kind": .string("approval"),
+            "prompt": .string("Update RULES.md?"),
+            "details": .string(longDetails),
+            "options": .array([
+                .object(["id": .string("approve"), "label": .string("Approve"), "style": .string("primary")]),
+                .object(["id": .string("deny"), "label": .string("Deny"), "style": .string("destructive")]),
+            ]),
+        ]
+        let snap = try #require(AskReducer.validateSnapshot(validPayload))
+        #expect(snap.details?.count == 4_000)
+        #expect(AskReducer.isDetailsCollapsible(longDetails))
+        #expect(!AskReducer.isDetailsCollapsible("Short note"))
+        #expect(AskReducer.isDetailsCollapsible("L1\nL2\nL3\nL4\nL5"))
+
+        var tooLong = validPayload
+        tooLong["details"] = .string(String(repeating: "a", count: 4_001))
+        #expect(AskReducer.validateSnapshot(tooLong) == nil)
+    }
+
     // MARK: - Fixture Parsing Helpers
 
     struct ConformanceFixture: Sendable, CustomTestStringConvertible {

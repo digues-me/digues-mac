@@ -20,6 +20,8 @@ struct AskCardLayout {
     let state: AskReducedState
     let draft: AskDraft
     let errorText: String?
+    let expandedDetails: Set<String>
+    let isResolvedExpanded: Bool
     let canSend: Bool
     let palette: Palette
     let reservedBatchPageHeight: CGFloat
@@ -89,6 +91,9 @@ final class AskCardView: NSView {
     private static let errorFont = MacTypography.chatListDate
     private static let singleButtonMinHeight: CGFloat = 36
     private static let submitButtonHeight: CGFloat = 34
+    private static let cancelButtonHeight: CGFloat = 28
+    private static let detailsToggleHeight: CGFloat = 20
+    private static let detailsCollapsedMaxLines = 4
     private static let pagerBarHeight: CGFloat = 30
     private static let freeTextLineHeight: CGFloat = 18
     private static let freeTextVerticalPadding: CGFloat = 14
@@ -101,6 +106,8 @@ final class AskCardView: NSView {
         state: AskReducedState,
         draft: AskDraft,
         errorText: String?,
+        expandedDetails: Set<String> = [],
+        isResolvedExpanded: Bool = false,
         canSend: Bool,
         isOutgoing: Bool,
         at origin: CGPoint,
@@ -111,13 +118,35 @@ final class AskCardView: NSView {
         let width = cardWidth(for: maxWidth)
         let innerWidth = max(1, width - 2 * horizontalInset)
         let palette = makePalette(isOutgoing: isOutgoing, style: style)
+        let isResolved = snapshot.state != .open || state.pendingAction != nil
         let isInteractive = canSend && snapshot.state == .open && state.pendingAction == nil
         var y: CGFloat = 0
         var reservedBatchHeight: CGFloat = 0
 
+        if isResolved && !isResolvedExpanded {
+            y = measureCompactResolved(snapshot: snapshot, pendingAction: state.pendingAction, width: innerWidth)
+            return AskCardLayout(
+                rect: CGRect(x: origin.x, y: origin.y, width: width, height: ceil(y)),
+                accountId: accountId,
+                messageId: messageId,
+                state: state,
+                draft: draft,
+                errorText: errorText,
+                expandedDetails: expandedDetails,
+                isResolvedExpanded: false,
+                canSend: canSend,
+                palette: palette,
+                reservedBatchPageHeight: 0,
+                statusText: nil
+            )
+        }
+
         if let questions = snapshot.questions {
             if let title = snapshot.title {
-                y += measureText(title, font: titleFont, width: innerWidth) + 8
+                let titleW = isResolved ? max(1, innerWidth - 28) : innerWidth
+                y += measureText(title, font: titleFont, width: titleW) + 8
+            } else if isResolved {
+                y += 22
             }
             if let submitted = submittedBatchAnswers(snapshot: snapshot, pendingAction: state.pendingAction) {
                 y += measureBatchSummary(questions: questions, answers: submitted, width: innerWidth)
@@ -127,12 +156,17 @@ final class AskCardView: NSView {
                         measureBatchQuestionPage(
                             question: question,
                             freeText: draft.batchTexts[question.id] ?? "",
+                            isDetailsExpanded: expandedDetails.contains("q:\(question.id)"),
                             width: innerWidth)
                     }.max() ?? 0
-                y += reservedBatchHeight + 12 + pagerBarHeight
+                y += reservedBatchHeight + 12 + pagerBarHeight + 4 + cancelButtonHeight
             }
         } else {
-            y += measureSingleHeader(snapshot: snapshot, width: innerWidth)
+            y += measureSingleHeader(
+                snapshot: snapshot,
+                isDetailsExpanded: expandedDetails.contains("root"),
+                hasCollapseButton: isResolved,
+                width: innerWidth)
             if snapshot.selection == .single {
                 y += 12 + measureSingleOptions(snapshot.options, width: innerWidth)
             } else {
@@ -151,6 +185,9 @@ final class AskCardView: NSView {
             if snapshot.selection == .multiple, isInteractive {
                 y += 8 + submitButtonHeight
             }
+            if snapshot.kind == .question, isInteractive {
+                y += 4 + cancelButtonHeight
+            }
         }
 
         if let errorText, !errorText.isEmpty {
@@ -164,6 +201,8 @@ final class AskCardView: NSView {
             state: state,
             draft: draft,
             errorText: errorText,
+            expandedDetails: expandedDetails,
+            isResolvedExpanded: isResolvedExpanded,
             canSend: canSend,
             palette: palette,
             reservedBatchPageHeight: ceil(reservedBatchHeight),
@@ -171,22 +210,109 @@ final class AskCardView: NSView {
         )
     }
 
-    private static func measureText(_ text: String, font: NSFont, width: CGFloat) -> CGFloat {
-        guard !text.isEmpty else { return ceil(font.ascender - font.descender + font.leading) }
+    fileprivate static func measureText(_ text: String, font: NSFont, width: CGFloat, maxLines: Int = 0) -> CGFloat {
+        let singleLine = ceil(font.ascender - font.descender + font.leading)
+        guard !text.isEmpty else { return singleLine }
         let layout = ChatTextLayout(NSAttributedString(string: text, attributes: [.font: font]), width: max(1, width))
-        return ceil(layout.size.height)
+        let full = ceil(layout.size.height)
+        if maxLines > 0 {
+            return min(full, ceil(singleLine * CGFloat(maxLines)))
+        }
+        return full
     }
 
-    private static func measureSingleHeader(snapshot: AskSnapshot, width: CGFloat) -> CGFloat {
+    private static func measureDetailsBox(_ details: String, isExpanded: Bool, width: CGFloat) -> CGFloat {
+        let inner = max(1, width - 20)
+        let collapsible = AskReducer.isDetailsCollapsible(details)
+        let textHeight = measureText(
+            details, font: detailFont, width: inner, maxLines: (collapsible && !isExpanded) ? detailsCollapsedMaxLines : 0)
+        return textHeight + 16 + (collapsible ? 6 + detailsToggleHeight : 0)
+    }
+
+    fileprivate enum CompactOutcome {
+        case positive(String)
+        case destructive(String)
+        case cancelled
+        case expired
+    }
+
+    fileprivate static func compactHeading(for snapshot: AskSnapshot) -> String {
+        if let title = snapshot.title { return title }
+        if !snapshot.prompt.isEmpty { return snapshot.prompt }
+        return snapshot.questions?.first?.prompt ?? ""
+    }
+
+    fileprivate static func compactOutcome(for snapshot: AskSnapshot, pendingAction: AskPendingAction?) -> CompactOutcome {
+        if case .dismiss = pendingAction { return .cancelled }
+        if snapshot.state == .cancelled { return .cancelled }
+        if snapshot.state == .expired { return .expired }
+        if let questions = snapshot.questions {
+            let answers =
+                snapshot.answers
+                ?? {
+                    if case .batchAnswer(_, let list) = pendingAction { return list }
+                    return []
+                }()
+            let byId = Dictionary(uniqueKeysWithValues: answers.map { ($0.id, $0) })
+            let summaries: [String] = questions.compactMap { q in
+                guard let a = byId[q.id] else { return nil }
+                let formatted = formattedBatchAnswer(question: q, answer: a)
+                return formatted == "—" ? nil : formatted
+            }
+            let joined = summaries.joined(separator: " · ")
+            return .positive(joined.isEmpty ? String(localized: "Answered") : joined)
+        }
+        let optionIds: [String] =
+            snapshot.answer?.options
+            ?? {
+                if case .answer(let opts, _, _) = pendingAction { return opts }
+                return []
+            }()
+        let freeText: String? =
+            snapshot.answer?.text
+            ?? {
+                if case .answer(_, let text, _) = pendingAction { return text }
+                return nil
+            }()
+        let chosenOpts = optionIds.compactMap { id in snapshot.options.first { $0.id == id } }
+        let labels = chosenOpts.map(\.label).joined(separator: ", ")
+        let parts = [labels, freeText ?? ""].filter { !$0.isEmpty }
+        let text = parts.isEmpty ? String(localized: "Answered") : parts.joined(separator: " — ")
+        if chosenOpts.count == 1 && chosenOpts[0].style == .destructive {
+            return .destructive(text)
+        }
+        return .positive(text)
+    }
+
+    private static func measureCompactResolved(
+        snapshot: AskSnapshot, pendingAction: AskPendingAction?, width: CGFloat
+    ) -> CGFloat {
+        let heading = compactHeading(for: snapshot)
+        let titleH = measureText(heading, font: titleFont, width: max(1, width - 24), maxLines: 2)
+        let outcomeText: String = {
+            switch compactOutcome(for: snapshot, pendingAction: pendingAction) {
+            case .positive(let t), .destructive(let t): return t
+            case .cancelled: return String(localized: "Cancelled")
+            case .expired: return String(localized: "Expired")
+            }
+        }()
+        let outcomeH = measureText(outcomeText, font: bodyFont, width: max(1, width - 18), maxLines: 2)
+        return titleH + 4 + outcomeH
+    }
+
+    private static func measureSingleHeader(
+        snapshot: AskSnapshot, isDetailsExpanded: Bool, hasCollapseButton: Bool, width: CGFloat
+    ) -> CGFloat {
         var y: CGFloat = 0
+        let firstLineW = hasCollapseButton ? max(1, width - 28) : width
         if let title = snapshot.title {
-            y += measureText(title, font: titleFont, width: width)
+            y += measureText(title, font: titleFont, width: firstLineW)
             y += 4 + measureText(snapshot.prompt, font: bodyFont, width: width)
         } else {
-            y += measureText(snapshot.prompt, font: titleFont, width: width)
+            y += measureText(snapshot.prompt, font: titleFont, width: firstLineW)
         }
         if let details = snapshot.details {
-            y += 10 + measureText(details, font: detailFont, width: max(1, width - 20)) + 16
+            y += 10 + measureDetailsBox(details, isExpanded: isDetailsExpanded, width: width)
         }
         return y
     }
@@ -252,7 +378,7 @@ final class AskCardView: NSView {
     }
 
     private static func measureBatchQuestionPage(
-        question: AskBatchQuestion, freeText: String, width: CGFloat
+        question: AskBatchQuestion, freeText: String, isDetailsExpanded: Bool, width: CGFloat
     ) -> CGFloat {
         var y: CGFloat = 0
         if let title = question.title {
@@ -260,7 +386,7 @@ final class AskCardView: NSView {
         }
         y += measureText(question.prompt, font: bodyFont, width: width)
         if let details = question.details {
-            y += 8 + measureText(details, font: detailFont, width: max(1, width - 20)) + 16
+            y += 8 + measureDetailsBox(details, isExpanded: isDetailsExpanded, width: width)
         }
         if question.selection == .single {
             y += 10 + measureSingleOptions(question.options, width: width)
@@ -334,18 +460,26 @@ final class AskCardView: NSView {
         let state: AskCardState
         let hasPending: Bool
         let isInteractive: Bool
+        let isResolvedExpanded: Bool
+        let expandedDetails: Set<String>
         let activePage: Int
     }
 
     // Reusable UI subviews built for the current structure.
+    private var compactResolvedView: AskCompactResolvedView?
+    private var collapseCardButton: AskSymbolToggleButton?
     private var headerTitleLabel: NSTextField?
     private var headerPromptLabel: NSTextField?
     private var detailsBox: AskRoundedBox?
     private var detailsLabel: NSTextField?
+    private var detailsToggleButton: AskInlineToggleButton?
+    private var detailsIsCollapsible = false
+    private var detailsIsExpanded = false
     private var batchTitleLabel: NSTextField?
     private var singleButtons: [AskSingleOptionButton] = []
     private var multiRows: [AskMultiOptionRowView] = []
     private var multiDividers: [NSView] = []
+    private var cancelButton: AskCancelLinkButton?
     private var submittedBox: AskRoundedBox?
     private var submittedIcon: NSImageView?
     private var submittedLabel: NSTextField?
@@ -420,6 +554,8 @@ final class AskCardView: NSView {
             state: snapshot.state,
             hasPending: next.state.pendingAction != nil,
             isInteractive: isInteractive,
+            isResolvedExpanded: next.isResolvedExpanded,
+            expandedDetails: next.expandedDetails,
             activePage: activePage
         )
 
@@ -434,14 +570,20 @@ final class AskCardView: NSView {
 
     private func clearSubviews() {
         for subview in subviews { subview.removeFromSuperview() }
+        compactResolvedView = nil
+        collapseCardButton = nil
         headerTitleLabel = nil
         headerPromptLabel = nil
         detailsBox = nil
         detailsLabel = nil
+        detailsToggleButton = nil
+        detailsIsCollapsible = false
+        detailsIsExpanded = false
         batchTitleLabel = nil
         singleButtons.removeAll()
         multiRows.removeAll()
         multiDividers.removeAll()
+        cancelButton = nil
         submittedBox = nil
         submittedIcon = nil
         submittedLabel = nil
@@ -454,10 +596,58 @@ final class AskCardView: NSView {
         errorLabel = nil
     }
 
+    private func buildDetailsBox(_ details: String, detailKey: String, isExpanded: Bool) -> AskRoundedBox {
+        let collapsible = AskReducer.isDetailsCollapsible(details)
+        detailsIsCollapsible = collapsible
+        detailsIsExpanded = isExpanded
+        let box = AskRoundedBox(cornerRadius: 10)
+        let label = makeWrappingLabel(details, font: Self.detailFont)
+        if collapsible && !isExpanded {
+            label.maximumNumberOfLines = Self.detailsCollapsedMaxLines
+            label.lineBreakMode = .byTruncatingTail
+        }
+        box.addSubview(label)
+        detailsLabel = label
+        if collapsible {
+            let toggle = AskInlineToggleButton(
+                title: isExpanded ? String(localized: "Collapse") : String(localized: "Expand"),
+                symbol: isExpanded ? "chevron.up" : "chevron.down"
+            ) { [weak self] in
+                self?.toggleDetails(detailKey: detailKey)
+            }
+            box.addSubview(toggle)
+            detailsToggleButton = toggle
+        }
+        detailsBox = box
+        return box
+    }
+
     private func rebuildSubviews(
         for layout: AskCardLayout, snapshot: AskSnapshot, isInteractive: Bool, activePage: Int
     ) {
         clearSubviews()
+
+        let isResolved = snapshot.state != .open || layout.state.pendingAction != nil
+        if isResolved && !layout.isResolvedExpanded {
+            let compact = AskCompactResolvedView(
+                heading: Self.compactHeading(for: snapshot),
+                outcome: Self.compactOutcome(for: snapshot, pendingAction: layout.state.pendingAction)
+            ) { [weak self] in
+                self?.toggleResolvedCard()
+            }
+            compactResolvedView = compact
+            addSubview(compact)
+            return
+        }
+
+        if isResolved {
+            let collapseBtn = AskSymbolToggleButton(symbol: "chevron.up", accessibilityLabel: String(localized: "Collapse")) {
+                [weak self] in
+                self?.toggleResolvedCard()
+            }
+            collapseCardButton = collapseBtn
+            addSubview(collapseBtn)
+        }
 
         if let questions = snapshot.questions {
             if let title = snapshot.title {
@@ -487,11 +677,9 @@ final class AskCardView: NSView {
                 addSubview(prompt)
 
                 if let details = question.details {
-                    let box = AskRoundedBox(cornerRadius: 10)
-                    let label = makeWrappingLabel(details, font: Self.detailFont)
-                    box.addSubview(label)
-                    detailsBox = box
-                    detailsLabel = label
+                    let detailKey = "q:\(question.id)"
+                    let box = buildDetailsBox(
+                        details, detailKey: detailKey, isExpanded: layout.expandedDetails.contains(detailKey))
                     addSubview(box)
                 }
 
@@ -543,6 +731,12 @@ final class AskCardView: NSView {
                 )
                 pagerBar = bar
                 addSubview(bar)
+
+                let cancel = AskCancelLinkButton(title: String(localized: "Cancel")) { [weak self] in
+                    self?.dismissCard()
+                }
+                cancelButton = cancel
+                addSubview(cancel)
             }
         } else {
             if let title = snapshot.title {
@@ -559,11 +753,8 @@ final class AskCardView: NSView {
             }
 
             if let details = snapshot.details {
-                let box = AskRoundedBox(cornerRadius: 10)
-                let label = makeWrappingLabel(details, font: Self.detailFont)
-                box.addSubview(label)
-                detailsBox = box
-                detailsLabel = label
+                let box = buildDetailsBox(
+                    details, detailKey: "root", isExpanded: layout.expandedDetails.contains("root"))
                 addSubview(box)
             }
 
@@ -637,6 +828,14 @@ final class AskCardView: NSView {
                 }
                 multiSubmitButton = submit
                 addSubview(submit)
+            }
+
+            if snapshot.kind == .question, isInteractive {
+                let cancel = AskCancelLinkButton(title: String(localized: "Cancel")) { [weak self] in
+                    self?.dismissCard()
+                }
+                cancelButton = cancel
+                addSubview(cancel)
             }
         }
 
@@ -774,12 +973,16 @@ final class AskCardView: NSView {
         guard let layout = config else { return }
         let palette = layout.palette
         effectiveAppearance.performAsCurrentDrawingAppearance {
+            compactResolvedView?.apply(palette: palette)
+            collapseCardButton?.apply(tint: palette.secondaryText)
             batchTitleLabel?.textColor = palette.primaryText
             headerTitleLabel?.textColor =
                 layout.state.snapshot?.isBatch == true ? palette.secondaryText : palette.primaryText
             headerPromptLabel?.textColor = palette.primaryText
             detailsBox?.fillColor = palette.secondaryText.withAlphaComponent(0.08)
             detailsLabel?.textColor = palette.primaryText.withAlphaComponent(0.9)
+            detailsToggleButton?.apply(tint: palette.accent)
+            cancelButton?.apply(tint: palette.secondaryText)
             submittedBox?.fillColor = palette.accent.withAlphaComponent(0.10)
             submittedIcon?.contentTintColor = palette.accent
             submittedLabel?.textColor = palette.primaryText
@@ -806,11 +1009,24 @@ final class AskCardView: NSView {
         let width = max(1, bounds.width - 2 * Self.horizontalInset)
         var y: CGFloat = 0
 
+        if let compactResolvedView {
+            compactResolvedView.frame = CGRect(x: x, y: 0, width: width, height: bounds.height)
+            return
+        }
+
+        let hasCollapse = collapseCardButton != nil
+        if let collapseCardButton {
+            collapseCardButton.frame = CGRect(x: x + width - 24, y: 0, width: 24, height: 22)
+        }
+
         if let questions = snapshot.questions {
             if let batchTitleLabel {
-                let h = Self.measureText(batchTitleLabel.stringValue, font: Self.titleFont, width: width)
-                batchTitleLabel.frame = CGRect(x: x, y: y, width: width, height: h)
+                let titleW = hasCollapse ? max(1, width - 28) : width
+                let h = Self.measureText(batchTitleLabel.stringValue, font: Self.titleFont, width: titleW)
+                batchTitleLabel.frame = CGRect(x: x, y: y, width: titleW, height: h)
                 y += h + 8
+            } else if hasCollapse {
+                y += 22
             }
             if !summaryRows.isEmpty {
                 for (index, row) in summaryRows.enumerated() {
@@ -836,11 +1052,7 @@ final class AskCardView: NSView {
                     }
                     if let detailsBox, let detailsLabel {
                         y += 8
-                        let inner = max(1, width - 20)
-                        let h = Self.measureText(detailsLabel.stringValue, font: Self.detailFont, width: inner)
-                        detailsBox.frame = CGRect(x: x, y: y, width: width, height: h + 16)
-                        detailsLabel.frame = CGRect(x: 10, y: 8, width: inner, height: h)
-                        y = detailsBox.frame.maxY
+                        y = layoutDetailsBox(detailsBox, label: detailsLabel, at: CGPoint(x: x, y: y), width: width)
                     }
                     if question.selection == .single {
                         y += 10
@@ -866,27 +1078,29 @@ final class AskCardView: NSView {
                 let pagerTop = max(y, pageStartY + layout.reservedBatchPageHeight) + 12
                 pagerBar.frame = CGRect(x: x, y: pagerTop, width: width, height: Self.pagerBarHeight)
                 y = pagerBar.frame.maxY
+                if let cancelButton {
+                    y += 4
+                    cancelButton.frame = CGRect(x: x, y: y, width: width, height: Self.cancelButtonHeight)
+                    y = cancelButton.frame.maxY
+                }
             }
         } else {
+            let firstLineW = hasCollapse ? max(1, width - 28) : width
             if let headerTitleLabel, let headerPromptLabel {
-                let th = Self.measureText(headerTitleLabel.stringValue, font: Self.titleFont, width: width)
-                headerTitleLabel.frame = CGRect(x: x, y: y, width: width, height: th)
+                let th = Self.measureText(headerTitleLabel.stringValue, font: Self.titleFont, width: firstLineW)
+                headerTitleLabel.frame = CGRect(x: x, y: y, width: firstLineW, height: th)
                 y += th + 4
                 let ph = Self.measureText(headerPromptLabel.stringValue, font: Self.bodyFont, width: width)
                 headerPromptLabel.frame = CGRect(x: x, y: y, width: width, height: ph)
                 y += ph
             } else if let headerPromptLabel {
-                let ph = Self.measureText(headerPromptLabel.stringValue, font: Self.titleFont, width: width)
-                headerPromptLabel.frame = CGRect(x: x, y: y, width: width, height: ph)
+                let ph = Self.measureText(headerPromptLabel.stringValue, font: Self.titleFont, width: firstLineW)
+                headerPromptLabel.frame = CGRect(x: x, y: y, width: firstLineW, height: ph)
                 y += ph
             }
             if let detailsBox, let detailsLabel {
                 y += 10
-                let inner = max(1, width - 20)
-                let h = Self.measureText(detailsLabel.stringValue, font: Self.detailFont, width: inner)
-                detailsBox.frame = CGRect(x: x, y: y, width: width, height: h + 16)
-                detailsLabel.frame = CGRect(x: 10, y: 8, width: inner, height: h)
-                y = detailsBox.frame.maxY
+                y = layoutDetailsBox(detailsBox, label: detailsLabel, at: CGPoint(x: x, y: y), width: width)
             }
             if snapshot.selection == .single {
                 y += 12
@@ -926,11 +1140,53 @@ final class AskCardView: NSView {
                 multiSubmitButton.frame = CGRect(x: x, y: y, width: width, height: Self.submitButtonHeight)
                 y = multiSubmitButton.frame.maxY
             }
+            if let cancelButton {
+                y += 4
+                cancelButton.frame = CGRect(x: x, y: y, width: width, height: Self.cancelButtonHeight)
+                y = cancelButton.frame.maxY
+            }
         }
 
         if let errorLabel, !errorLabel.isHidden {
             let eh = Self.measureText(errorLabel.stringValue, font: Self.errorFont, width: width)
             errorLabel.frame = CGRect(x: x, y: y + 6, width: width, height: eh)
+        }
+    }
+
+    private func layoutDetailsBox(
+        _ box: AskRoundedBox, label: NSTextField, at origin: CGPoint, width: CGFloat
+    ) -> CGFloat {
+        let inner = max(1, width - 20)
+        let maxLines = (detailsIsCollapsible && !detailsIsExpanded) ? Self.detailsCollapsedMaxLines : 0
+        let h = Self.measureText(label.stringValue, font: Self.detailFont, width: inner, maxLines: maxLines)
+        var boxHeight = h + 16
+        label.frame = CGRect(x: 10, y: 8, width: inner, height: h)
+        if let toggle = detailsToggleButton {
+            toggle.frame = CGRect(x: 10, y: 8 + h + 6, width: inner, height: Self.detailsToggleHeight)
+            boxHeight += 6 + Self.detailsToggleHeight
+        }
+        box.frame = CGRect(x: origin.x, y: origin.y, width: width, height: boxHeight)
+        return box.frame.maxY
+    }
+
+    private func toggleDetails(detailKey: String) {
+        guard let layout = config else { return }
+        AskStore.shared.toggleDetailsExpanded(
+            accountId: layout.accountId, messageId: layout.messageId, detailKey: detailKey)
+    }
+
+    private func toggleResolvedCard() {
+        guard let layout = config else { return }
+        AskStore.shared.toggleResolvedCardExpanded(accountId: layout.accountId, messageId: layout.messageId)
+    }
+
+    private func dismissCard() {
+        guard let layout = config, let snapshot = layout.state.snapshot else { return }
+        let accountId = layout.accountId
+        let messageId = layout.messageId
+        let expectedSeq = snapshot.seq
+        Task {
+            await AskStore.shared.dismiss(accountId: accountId, messageId: messageId, expectedSeq: expectedSeq)
         }
     }
 
@@ -1974,5 +2230,250 @@ private final class AskTextView: NSTextView {
 
     override func cancelOperation(_ sender: Any?) {
         onEscape?()
+    }
+}
+
+// MARK: - Compact resolved card, details toggle, and cancel button
+
+@MainActor
+private final class AskCompactResolvedView: NSView {
+    private let headingLabel = NSTextField(wrappingLabelWithString: "")
+    private let chevronView = NSImageView()
+    private let outcomeIcon = NSImageView()
+    private let outcomeLabel = NSTextField(wrappingLabelWithString: "")
+    private let outcome: AskCardView.CompactOutcome
+    private let onExpand: () -> Void
+    private var palette: AskCardLayout.Palette?
+    override var isFlipped: Bool { true }
+
+    init(heading: String, outcome: AskCardView.CompactOutcome, onExpand: @escaping () -> Void) {
+        self.outcome = outcome
+        self.onExpand = onExpand
+        super.init(frame: .zero)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(heading)
+        setAccessibilityHelp(String(localized: "Expand"))
+
+        headingLabel.stringValue = heading
+        headingLabel.font = MacTypography.header
+        headingLabel.isSelectable = false
+        headingLabel.drawsBackground = false
+        headingLabel.isBezeled = false
+        headingLabel.maximumNumberOfLines = 2
+        headingLabel.lineBreakMode = .byTruncatingTail
+
+        chevronView.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
+
+        let symbolName: String
+        let text: String
+        switch outcome {
+        case .positive(let t):
+            symbolName = "checkmark"
+            text = t
+        case .destructive(let t):
+            symbolName = "xmark"
+            text = t
+        case .cancelled:
+            symbolName = "minus.circle"
+            text = String(localized: "Cancelled")
+        case .expired:
+            symbolName = "clock"
+            text = String(localized: "Expired")
+        }
+        outcomeIcon.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 10.5, weight: .bold))
+        outcomeLabel.stringValue = text
+        outcomeLabel.font = MacTypography.body
+        outcomeLabel.isSelectable = false
+        outcomeLabel.drawsBackground = false
+        outcomeLabel.isBezeled = false
+        outcomeLabel.maximumNumberOfLines = 2
+        outcomeLabel.lineBreakMode = .byTruncatingTail
+
+        addSubview(headingLabel)
+        addSubview(chevronView)
+        addSubview(outcomeIcon)
+        addSubview(outcomeLabel)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func apply(palette: AskCardLayout.Palette) {
+        self.palette = palette
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            headingLabel.textColor = palette.primaryText
+            chevronView.contentTintColor = palette.secondaryText
+            switch outcome {
+            case .positive:
+                outcomeIcon.contentTintColor = palette.accent
+                outcomeLabel.textColor = palette.primaryText.withAlphaComponent(0.9)
+            case .destructive:
+                outcomeIcon.contentTintColor = palette.destructive
+                outcomeLabel.textColor = palette.destructive
+            case .cancelled, .expired:
+                outcomeIcon.contentTintColor = palette.secondaryText
+                outcomeLabel.textColor = palette.secondaryText
+            }
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        if let palette { apply(palette: palette) }
+    }
+
+    override func layout() {
+        super.layout()
+        let w = bounds.width
+        let titleW = max(1, w - 24)
+        let titleH = AskCardView.measureText(headingLabel.stringValue, font: MacTypography.header, width: titleW, maxLines: 2)
+        headingLabel.frame = CGRect(x: 0, y: 0, width: titleW, height: titleH)
+        chevronView.frame = CGRect(x: w - 16, y: 3, width: 14, height: 14)
+
+        let y = titleH + 4
+        let outW = max(1, w - 18)
+        let outH = AskCardView.measureText(outcomeLabel.stringValue, font: MacTypography.body, width: outW, maxLines: 2)
+        outcomeIcon.frame = CGRect(x: 0, y: y + 3, width: 12, height: 12)
+        outcomeLabel.frame = CGRect(x: 18, y: y, width: outW, height: outH)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        if bounds.contains(p) { onExpand() }
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+}
+
+@MainActor
+private final class AskSymbolToggleButton: NSView {
+    private let iconView = NSImageView()
+    private let onTap: () -> Void
+    override var isFlipped: Bool { true }
+
+    init(symbol: String, accessibilityLabel: String, onTap: @escaping () -> Void) {
+        self.onTap = onTap
+        super.init(frame: .zero)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(accessibilityLabel)
+        iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
+        addSubview(iconView)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func apply(tint: NSColor) {
+        iconView.contentTintColor = tint
+    }
+
+    override func layout() {
+        super.layout()
+        iconView.frame = CGRect(x: bounds.width - 14, y: (bounds.height - 14) / 2, width: 14, height: 14)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        if bounds.contains(p) { onTap() }
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+}
+
+@MainActor
+private final class AskInlineToggleButton: NSView {
+    private let label = NSTextField(labelWithString: "")
+    private let iconView = NSImageView()
+    private let onTap: () -> Void
+    override var isFlipped: Bool { true }
+
+    init(title: String, symbol: String, onTap: @escaping () -> Void) {
+        self.onTap = onTap
+        super.init(frame: .zero)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(title)
+        label.stringValue = title
+        label.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+        label.drawsBackground = false
+        label.isBezeled = false
+        label.isSelectable = false
+        iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
+        addSubview(label)
+        addSubview(iconView)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func apply(tint: NSColor) {
+        label.textColor = tint
+        iconView.contentTintColor = tint
+    }
+
+    override func layout() {
+        super.layout()
+        let size = label.fittingSize
+        label.frame = CGRect(x: 0, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
+        iconView.frame = CGRect(x: size.width + 4, y: (bounds.height - 12) / 2, width: 12, height: 12)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        if bounds.contains(p) { onTap() }
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+}
+
+@MainActor
+private final class AskCancelLinkButton: NSView {
+    private let label = NSTextField(labelWithString: "")
+    private let onTap: () -> Void
+    override var isFlipped: Bool { true }
+
+    init(title: String, onTap: @escaping () -> Void) {
+        self.onTap = onTap
+        super.init(frame: .zero)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(title)
+        label.stringValue = title
+        label.font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        label.alignment = .center
+        label.drawsBackground = false
+        label.isBezeled = false
+        label.isSelectable = false
+        addSubview(label)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func apply(tint: NSColor) {
+        label.textColor = tint
+    }
+
+    override func layout() {
+        super.layout()
+        let h = label.fittingSize.height
+        label.frame = CGRect(x: 0, y: (bounds.height - h) / 2, width: bounds.width, height: h)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        if bounds.contains(p) { onTap() }
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
     }
 }
