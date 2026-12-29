@@ -17,6 +17,9 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
     var presenceLoop: ObservationLoop?
     var presenceObservers: [NSObjectProtocol] = []
     var workspaceObservers: [NSObjectProtocol] = []
+    var distributedObservers: [NSObjectProtocol] = []
+    var isScreenLocked = false
+    var isDisplayAsleep = false
     var lastPresenceSyncKey: PresenceSyncKey?
     var incomingChecks: [UUID: Task<Void, Never>] = [:]
     private var memberIds: [Int]?
@@ -52,7 +55,10 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
     var onCall: ((Bool) -> Void)? { didSet { header.onCall = onCall } }
     var onBotConfig: (() -> Void)? { didSet { header.onBotConfig = onBotConfig } }
     var onShowInfo: (() -> Void)? { didSet { header.onShowInfo = onShowInfo } }
-    var isChatActiveForPresence: Bool { shown && !view.isHidden && view.window != nil }
+    var isChatActiveForPresence: Bool {
+        guard shown, !view.isHidden, let window = view.window else { return false }
+        return window.occlusionState.contains(.visible) && !NSApp.isHidden && !isScreenLocked && !isDisplayAsleep
+    }
     var onOpenProfile: ((Int) -> Void)?
     /// The profiles the forward sheet offers.
     var profiles: () -> [Profile] = { [] }
@@ -618,7 +624,10 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         refreshMentions()
         if view.window?.isKeyWindow == true { composer.focus() }
         if let window = view.window {
-            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification, NSWindow.willCloseNotification] {
+            for name in [
+                NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+                NSWindow.didChangeOcclusionStateNotification, NSWindow.willCloseNotification,
+            ] {
                 NotificationCenter.default.addObserver(self, selector: #selector(windowChanged(_:)), name: name, object: window)
             }
         }
@@ -643,6 +652,14 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
     }
 
     @objc private func windowChanged(_ note: Notification) {
+        if note.name == NSWindow.didChangeOcclusionStateNotification {
+            if isChatActiveForPresence {
+                syncPresenceChannels(force: true)
+            } else {
+                leavePresence()
+            }
+            return
+        }
         if note.name == NSWindow.willCloseNotification || note.name == NSWindow.didResignKeyNotification {
             store.isVisible = false
             saveDraft()

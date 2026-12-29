@@ -323,9 +323,13 @@ enum WebxdcNativeTrust {
                 continue
             }
             let tag = message.isOutgoing ? selfTag : LivePresence.selfTag(address: message.sender.address)
-            candidates.append(LivePresence.AnchorCandidate(messageId: message.id, senderTag: tag))
+            candidates.append(
+                LivePresence.AnchorCandidate(
+                    messageId: message.id, senderTag: tag, timestamp: message.timestamp, isOutgoing: message.isOutgoing))
         }
-        guard let winner = LivePresence.chooseAnchor(candidates: candidates) else {
+        let resolvedCandidates = await PresenceStore.resolveAnchorTieBreakers(
+            candidates: candidates, accountId: accountId, client: client)
+        guard let winner = LivePresence.chooseAnchor(candidates: resolvedCandidates) else {
             return ClearHistoryPlan(deleteIds: ids, retainedSilentAnchors: false)
         }
         let clearable = ids.filter { $0 != winner.messageId }

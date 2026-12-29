@@ -9,6 +9,7 @@ final class ChatMediaPicker: NSViewController, NSSearchFieldDelegate {
     private let search = NSSearchField()
     private let gifs = ChatAutocompleteView()
     var onResize: ((CGSize) -> Void)?
+    var onActivity: ((PresenceKind) -> Void)?
     private let emojiOnly: Bool
 
     init(
@@ -45,12 +46,16 @@ final class ChatMediaPicker: NSViewController, NSSearchFieldDelegate {
 
     override func viewDidAppear() {
         super.viewDidAppear()
-        if !emojiOnly { stickers.loadStickers() }
+        if !emojiOnly {
+            stickers.loadStickers()
+            reportActivityForSelectedTab()
+        }
     }
 
     override func viewDidDisappear() {
         super.viewDidDisappear()
         gifs.update(nil)
+        if !emojiOnly { onActivity?(.idle) }
     }
 
     private static let tabKey = "mediaPickerTab"
@@ -77,6 +82,15 @@ final class ChatMediaPicker: NSViewController, NSSearchFieldDelegate {
         if tab == 1 { stickers.loadStickers() }
         gifs.update(tab == 2 ? .inline(.init(kind: .gif, query: search.stringValue)) : nil)
         if tab == 2 { view.window?.makeFirstResponder(search) }
+        if !emojiOnly, view.window != nil { reportActivityForSelectedTab() }
+    }
+
+    private func reportActivityForSelectedTab() {
+        switch tabs.selectedSegment {
+        case 1: onActivity?(.choosingSticker)
+        case 2: onActivity?(.choosingGif)
+        default: onActivity?(.idle)
+        }
     }
 
     func controlTextDidChange(_ obj: Notification) {

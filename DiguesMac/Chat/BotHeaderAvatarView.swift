@@ -158,7 +158,8 @@ final class BotHeaderAvatarView: NSView {
     private var isActiveBreathing: Bool {
         switch activeKind {
         case .thinking, .searching, .working, .waitingForUser, .speaking, .typing,
-            .recordingVoice, .recordingVideo, .uploading:
+            .recordingVoice, .recordingVideo, .choosingSticker, .choosingGif,
+            .uploading, .uploadingPhoto, .uploadingVideo, .uploadingFile:
             true
         case .idle, .done, .error:
             false
@@ -639,7 +640,8 @@ final class BotHeaderAvatarView: NSView {
     private func ringColor(for kind: PresenceKind) -> NSColor? {
         switch kind {
         case .idle: nil
-        case .thinking, .searching, .working, .speaking, .typing, .recordingVoice, .recordingVideo, .uploading:
+        case .thinking, .searching, .working, .speaking, .typing, .recordingVoice, .recordingVideo,
+            .choosingSticker, .choosingGif, .uploading, .uploadingPhoto, .uploadingVideo, .uploadingFile:
             accentColor
         case .waitingForUser: .systemOrange
         case .done: .systemGreen

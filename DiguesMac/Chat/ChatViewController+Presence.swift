@@ -26,7 +26,21 @@ extension ChatViewController {
                 [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
+                    // Switching apps stops typing/recording activity but keeps the chat online while the window stays visible.
                     PresenceStore.shared.publish(kind: .idle, accountId: self.store.accountId, chatId: self.store.chatId)
+                }
+            })
+        presenceObservers.append(
+            appCenter.addObserver(forName: NSApplication.didHideNotification, object: nil, queue: .main) {
+                [weak self] _ in
+                MainActor.assumeIsolated { self?.leavePresence() }
+            })
+        presenceObservers.append(
+            appCenter.addObserver(forName: NSApplication.didUnhideNotification, object: nil, queue: .main) {
+                [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.isChatActiveForPresence else { return }
+                    self.syncPresenceChannels(force: true)
                 }
             })
         presenceObservers.append(
@@ -37,18 +51,61 @@ extension ChatViewController {
                     self.syncPresenceChannels()
                 }
             })
+        let wsCenter = NSWorkspace.shared.notificationCenter
         workspaceObservers.append(
-            NSWorkspace.shared.notificationCenter.addObserver(
-                forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.leavePresence() }
+            wsCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) {
+                [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.isDisplayAsleep = true
+                    self?.leavePresence()
+                }
             })
         workspaceObservers.append(
-            NSWorkspace.shared.notificationCenter.addObserver(
-                forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+            wsCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) {
+                [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.isDisplayAsleep = false
+                    guard self.isChatActiveForPresence else { return }
+                    self.syncPresenceChannels(force: true)
+                }
+            })
+        workspaceObservers.append(
+            wsCenter.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) {
+                [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.isDisplayAsleep = true
+                    self?.leavePresence()
+                }
+            })
+        workspaceObservers.append(
+            wsCenter.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) {
+                [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.isDisplayAsleep = false
+                    guard self.isChatActiveForPresence else { return }
+                    self.syncPresenceChannels(force: true)
+                }
+            })
+        let distCenter = DistributedNotificationCenter.default()
+        distributedObservers.append(
+            distCenter.addObserver(
+                forName: NSNotification.Name("com.apple.screenIsLocked"), object: nil, queue: .main
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    guard let self, self.isChatActiveForPresence else { return }
+                    self?.isScreenLocked = true
+                    self?.leavePresence()
+                }
+            })
+        distributedObservers.append(
+            distCenter.addObserver(
+                forName: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.isScreenLocked = false
+                    guard self.isChatActiveForPresence else { return }
                     self.syncPresenceChannels(force: true)
                 }
             })
@@ -63,6 +120,8 @@ extension ChatViewController {
         presenceObservers.removeAll()
         for observer in workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
         workspaceObservers.removeAll()
+        for observer in distributedObservers { DistributedNotificationCenter.default().removeObserver(observer) }
+        distributedObservers.removeAll()
         leavePresence()
     }
 
@@ -99,6 +158,7 @@ extension ChatViewController {
         let accountId = store.accountId
         let chatId = store.chatId
         let activePresence = PresenceStore.shared.active(accountId: accountId, chatId: chatId)
+        let isOnline = PresenceStore.shared.isOnline(accountId: accountId, chatId: chatId)
         let botAvatar = BotAvatarStore.shared.avatar(accountId: accountId, chatId: chatId)
         let hasNative = PresenceStore.shared.hasNativeSupport(accountId: accountId, chatId: chatId)
         let isBot = store.isOneToOneBotChat
@@ -108,7 +168,7 @@ extension ChatViewController {
         let previousHeight = header.preferredHeight
         header.show(
             chat: store.chat, peer: store.peer, item: item,
-            botAvatar: botAvatar, presence: activePresence,
+            botAvatar: botAvatar, presence: activePresence, isOnline: isOnline,
             isOneToOneBotChat: isBot, hasNativeSupport: hasNative,
             reserveLiveStatusWidth: reserveLiveStatus)
         if header.preferredHeight != previousHeight {

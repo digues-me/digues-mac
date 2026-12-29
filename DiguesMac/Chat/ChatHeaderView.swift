@@ -19,6 +19,7 @@ final class ChatHeaderView: NSView {
     private let avatar = BotHeaderAvatarView()
     private let title = NSTextField(labelWithString: "")
     private let subtitle = NSTextField(labelWithString: "")
+    private let activityIndicator = ChatActivityIndicatorView(kind: .typing, color: .controlAccentColor)
     private let info = NSButton()
     private let botAvatarButton = NSButton()
     private lazy var botConfig = chatButton(
@@ -46,6 +47,8 @@ final class ChatHeaderView: NSView {
 
     private var peerStatus = ""
     private var activitySubtitle: String?
+    private var activityIndicatorKind: ChatActivityIndicatorKind?
+    private var isPeerOnline = false
     private var isOneToOneBotChat = false
     private var isContactRequest = false
     private var reserveLiveStatusWidth = false
@@ -53,6 +56,7 @@ final class ChatHeaderView: NSView {
     private var accentColor: NSColor = .controlAccentColor
     private var lastDisplayedSubtitle = ""
     private var lastSubtitleWasAccent = false
+    private var lastDisplayedIndicator: ChatActivityIndicatorKind?
     private var connectionLoop: ObservationLoop?
 
     var preferredHeight: CGFloat { isBotHeader ? Self.botHeight : Self.height }
@@ -92,7 +96,8 @@ final class ChatHeaderView: NSView {
             glass.contentView = FlippedView()
             addSubview(glass)
         }
-        for child in [avatar, title, subtitle, info] { titleGlass.contentView?.addSubview(child) }
+        activityIndicator.isHidden = true
+        for child in [avatar, title, activityIndicator, subtitle, info] { titleGlass.contentView?.addSubview(child) }
         addSubview(botAvatarButton)
 
         botConfig.isHidden = true
@@ -118,6 +123,7 @@ final class ChatHeaderView: NSView {
     func setAccent(_ color: NSColor) {
         accentColor = color
         avatar.setAccent(color)
+        activityIndicator.indicatorColor = color
         if lastSubtitleWasAccent {
             subtitle.textColor = accentColor
         }
@@ -126,9 +132,11 @@ final class ChatHeaderView: NSView {
     private func reservedLiveStatusWidth() -> CGFloat {
         guard reserveLiveStatusWidth, !isBotHeader else { return 0 }
         let font = subtitle.font ?? MacTypography.chatHeaderStatus
+        let indicatorWidth = ChatActivityIndicatorView.indicatorSize.width
         var widest: CGFloat = 0
         for label in LivePresence.reserveLabels {
-            let w = ceil((label as NSString).size(withAttributes: [.font: font]).width)
+            let extra = label == LivePresence.onlineLabel ? 0 : indicatorWidth
+            let w = ceil((label as NSString).size(withAttributes: [.font: font]).width) + extra
             widest = max(widest, w)
         }
         return widest
@@ -165,10 +173,11 @@ final class ChatHeaderView: NSView {
 
         // Avatar 32 with 4 around it, 8 to the text, 14 after it; the text gets at least 160 (or Live Status reserve).
         let titleW = ceil(title.cell?.cellSize.width ?? title.intrinsicContentSize.width) + 2
+        let indicatorW: CGFloat = activityIndicator.isHidden ? 0 : ChatActivityIndicatorView.indicatorSize.width
         let subtitleW =
             subtitle.isHidden
             ? 0
-            : ceil(subtitle.cell?.cellSize.width ?? subtitle.intrinsicContentSize.width) + 2
+            : ceil(subtitle.cell?.cellSize.width ?? subtitle.intrinsicContentSize.width) + 2 + indicatorW
         let text = max(160, max(max(titleW, subtitleW), reservedLiveStatusWidth()))
         let available = actionsRect.minX - 10 - inset
         let width = max(side, min(available, 4 + 32 + 8 + text + 14))
@@ -181,7 +190,20 @@ final class ChatHeaderView: NSView {
         title.alignment = rtl ? .right : .left
         subtitle.alignment = rtl ? .right : .left
         title.frame = flipFrameForRTL(CGRect(x: 44, y: top, width: textWidth, height: titleHeight), in: width)
-        subtitle.frame = flipFrameForRTL(CGRect(x: 44, y: top + titleHeight, width: textWidth, height: subtitleHeight), in: width)
+        if !activityIndicator.isHidden && !subtitle.isHidden {
+            let indSize = ChatActivityIndicatorView.indicatorSize
+            let indY = top + titleHeight + floor((subtitleHeight - indSize.height) / 2)
+            activityIndicator.frame = flipFrameForRTL(
+                CGRect(x: 44, y: indY, width: indSize.width, height: indSize.height), in: width)
+            subtitle.frame = flipFrameForRTL(
+                CGRect(
+                    x: 44 + indSize.width, y: top + titleHeight,
+                    width: max(0, textWidth - indSize.width), height: subtitleHeight),
+                in: width)
+        } else {
+            subtitle.frame = flipFrameForRTL(
+                CGRect(x: 44, y: top + titleHeight, width: textWidth, height: subtitleHeight), in: width)
+        }
         info.frame = titleGlass.bounds
     }
 
@@ -204,10 +226,12 @@ final class ChatHeaderView: NSView {
         // The pill sits below `actionsGlass` (y=12..52), so it only needs pane-edge margin.
         let maxPillWidth = max(84, min(260, bounds.width - 2 * Self.inset))
         let titleW = ceil(title.cell?.cellSize.width ?? title.intrinsicContentSize.width) + 2
-        let subtitleW =
+        let indicatorW: CGFloat = activityIndicator.isHidden ? 0 : ChatActivityIndicatorView.indicatorSize.width
+        let subtitleTextW =
             subtitle.isHidden
             ? 0
             : ceil(subtitle.cell?.cellSize.width ?? subtitle.intrinsicContentSize.width) + 2
+        let subtitleW = subtitleTextW + indicatorW
         let textW = max(titleW, subtitleW)
         let pillWidth = min(maxPillWidth, max(compact ? 84 : 120, textW + 2 * horizontalPad))
         let pillTop = avatarRect.maxY - 8
@@ -220,9 +244,20 @@ final class ChatHeaderView: NSView {
         let subtitleHeight = subtitle.isHidden ? 0 : ceil(subtitle.intrinsicContentSize.height)
         let top = floor((pillHeight - titleHeight - subtitleHeight) / 2) + (compact ? 1 : 0)
         title.alignment = .center
-        subtitle.alignment = .center
+        subtitle.alignment = activityIndicator.isHidden ? .center : .left
         title.frame = CGRect(x: horizontalPad, y: top, width: innerWidth, height: titleHeight)
-        subtitle.frame = CGRect(x: horizontalPad, y: top + titleHeight, width: innerWidth, height: subtitleHeight)
+        if !activityIndicator.isHidden && !subtitle.isHidden {
+            let indSize = ChatActivityIndicatorView.indicatorSize
+            let clampedTextW = min(subtitleTextW, max(0, innerWidth - indSize.width))
+            let totalW = indSize.width + clampedTextW
+            let startX = horizontalPad + floor((innerWidth - totalW) / 2)
+            let indY = top + titleHeight + floor((subtitleHeight - indSize.height) / 2)
+            activityIndicator.frame = CGRect(x: startX, y: indY, width: indSize.width, height: indSize.height)
+            subtitle.frame = CGRect(
+                x: startX + indSize.width, y: top + titleHeight, width: clampedTextW, height: subtitleHeight)
+        } else {
+            subtitle.frame = CGRect(x: horizontalPad, y: top + titleHeight, width: innerWidth, height: subtitleHeight)
+        }
         info.frame = titleGlass.bounds
     }
 
@@ -233,6 +268,7 @@ final class ChatHeaderView: NSView {
     func show(
         chat: ChatInfo?, peer: PeerContact?, item: ChatListItem?,
         botAvatar: BotAvatar? = nil, presence: PresenceStore.ActivePresence? = nil,
+        isOnline: Bool = false,
         isOneToOneBotChat: Bool = false, hasNativeSupport: Bool = false,
         reserveLiveStatusWidth: Bool = false
     ) {
@@ -240,6 +276,8 @@ final class ChatHeaderView: NSView {
         self.isContactRequest = chat?.isContactRequest ?? item?.isContactRequest ?? false
         self.reserveLiveStatusWidth = reserveLiveStatusWidth
         self.activitySubtitle = presence?.displayText
+        self.activityIndicatorKind = presence.flatMap { ChatActivityIndicatorKind(presenceKind: $0.kind) }
+        self.isPeerOnline = !isOneToOneBotChat && isOnline
 
         let hasAvatar = botAvatar != nil || chat?.profileImage != nil || item?.avatarPath != nil
         let nextBotHeader = isOneToOneBotChat && hasAvatar && (botAvatar != nil || hasNativeSupport)
@@ -267,38 +305,57 @@ final class ChatHeaderView: NSView {
         needsLayout = true
     }
 
-    /// Priority: Offline > Connection status > Live activity (accent color) > Peer status.
+    /// Priority: Offline > Connection status > Live activity (accent color) > Online (accent color) > Peer status.
     private func applyStatus(animated: Bool = false) {
         let nextText: String
+        let nextIndicator: ChatActivityIndicatorKind?
         let isAccent: Bool
         if SyncPause.shared.isOn {
             nextText = String(localized: "Offline")
+            nextIndicator = nil
             isAccent = false
         } else if let connection = ConnectionStatus.shared.connection?.text {
             nextText = connection
+            nextIndicator = nil
             isAccent = false
         } else if let activity = activitySubtitle, !activity.isEmpty {
             nextText = activity
+            nextIndicator = activityIndicatorKind
+            isAccent = true
+        } else if isPeerOnline {
+            nextText = LivePresence.onlineLabel
+            nextIndicator = nil
             isAccent = true
         } else {
             nextText = peerStatus
+            nextIndicator = nil
             isAccent = false
         }
 
-        let changed = nextText != lastDisplayedSubtitle || isAccent != lastSubtitleWasAccent
+        let changed =
+            nextText != lastDisplayedSubtitle || isAccent != lastSubtitleWasAccent
+            || nextIndicator != lastDisplayedIndicator
         lastDisplayedSubtitle = nextText
         lastSubtitleWasAccent = isAccent
+        lastDisplayedIndicator = nextIndicator
 
         if animated, changed, window?.isVisible == true, !PowerSaving.reducesMotion {
             let transition = CATransition()
             transition.type = .fade
-            transition.duration = 0.15
+            transition.duration = 0.2
             subtitle.layer?.add(transition, forKey: "subtitleCrossfade")
         }
 
         subtitle.stringValue = nextText
         subtitle.textColor = isAccent ? accentColor : .secondaryLabelColor
         subtitle.isHidden = nextText.isEmpty
+        if let nextIndicator, !nextText.isEmpty {
+            activityIndicator.kind = nextIndicator
+            activityIndicator.indicatorColor = isAccent ? accentColor : .secondaryLabelColor
+            activityIndicator.isHidden = false
+        } else {
+            activityIndicator.isHidden = true
+        }
         needsLayout = true
     }
 

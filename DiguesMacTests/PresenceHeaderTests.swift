@@ -186,4 +186,64 @@ struct PresenceHeaderTests {
         #expect(!header.isBotHeader)
         #expect(header.preferredHeight == ChatHeaderView.height)
     }
+
+    @Test func chatHeaderRendersOnlineAndAnimatedHumanPresenceStates() async throws {
+        let core = FakeChatCore(singleContactId: 42, isBotPeer: false)
+        let chat = try await core.getFullChatById(accountId: 1, chatId: 10)
+        let peer = try await core.peerContact(accountId: 1, contactId: 42)
+
+        let states: [(name: String, presence: PresenceStore.ActivePresence?, online: Bool, expectedIndicator: Bool)] = [
+            ("online", nil, true, false),
+            (
+                "typing",
+                PresenceStore.ActivePresence(kind: .typing, label: nil, actor: nil, ttlMs: 6000, receivedAt: .now),
+                true, true
+            ),
+            (
+                "choosing_sticker",
+                PresenceStore.ActivePresence(
+                    kind: .choosingSticker, label: nil, actor: nil, ttlMs: 6000, receivedAt: .now),
+                true, true
+            ),
+            (
+                "uploading_photo",
+                PresenceStore.ActivePresence(
+                    kind: .uploadingPhoto, label: nil, actor: nil, ttlMs: 15000, receivedAt: .now),
+                true, true
+            ),
+        ]
+
+        let shotDir = ProcessInfo.processInfo.environment["DIGUES_PRESENCE_SHOT_DIR"]
+        for entry in states {
+            let header = ChatHeaderView(frame: CGRect(x: 0, y: 0, width: 520, height: ChatHeaderView.height))
+            header.setAccent(.systemBlue)
+            header.show(
+                chat: chat, peer: peer, item: nil,
+                botAvatar: nil, presence: entry.presence, isOnline: entry.online,
+                isOneToOneBotChat: false, hasNativeSupport: false,
+                reserveLiveStatusWidth: true)
+            header.layoutSubtreeIfNeeded()
+            let indicator = header.subviews.compactMap { ($0 as? NSGlassEffectView)?.contentView }
+                .flatMap(\.subviews)
+                .compactMap { $0 as? ChatActivityIndicatorView }
+                .first
+            let foundIndicator = try #require(indicator)
+            #expect(foundIndicator.isHidden == !entry.expectedIndicator)
+
+            if let shotDir {
+                let container = NSView(frame: CGRect(x: 0, y: 0, width: 520, height: ChatHeaderView.height))
+                container.wantsLayer = true
+                container.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+                container.appearance = NSAppearance(named: .darkAqua)
+                container.addSubview(header)
+                header.layoutSubtreeIfNeeded()
+                if let rep = container.bitmapImageRepForCachingDisplay(in: container.bounds) {
+                    container.cacheDisplay(in: container.bounds, to: rep)
+                    if let png = rep.representation(using: .png, properties: [:]) {
+                        try png.write(to: URL(fileURLWithPath: "\(shotDir)/\(entry.name).png"))
+                    }
+                }
+            }
+        }
+    }
 }

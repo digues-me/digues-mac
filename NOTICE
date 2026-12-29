@@ -122,6 +122,21 @@ See LICENSE for the full license text.
 - License in Digues: elected under GPL-3.0-or-later
 - Local changes (2026-12-20): adapted the word-tokenized diacritic-insensitive search engine, per-profile recent items store, Liquid Glass search pill with close button, grouped category-icon result cells with breadcrumb trails, and `RECENT` / `Clear` swipe-to-delete list onto UIKit views without AsyncDisplayKit or ComponentFlow.
 
+### ChatActivityIndicatorView (`DiguesMac/Chat/ChatActivityIndicatorView.swift`)
+
+- Upstream: Telegram for iOS (https://github.com/TelegramMessenger/Telegram-iOS)
+- Revision: 3486393f99efd0154f0869675efb3efdae22195b
+- Upstream paths:
+  - `submodules/ChatTitleActivityNode/Sources/ChatTitleActivityContentNode.swift`
+  - `submodules/ChatTitleActivityNode/Sources/ChatTypingActivityContentNode.swift`
+  - `submodules/ChatTitleActivityNode/Sources/ChatRecordingAudioActivityContentNode.swift`
+  - `submodules/ChatTitleActivityNode/Sources/ChatRecordingVideoActivityContentNode.swift`
+  - `submodules/ChatTitleActivityNode/Sources/ChatChoosingStickerActivityContentNode.swift`
+  - `submodules/ChatTitleActivityNode/Sources/ChatUploadingActivityContentNode.swift`
+- Upstream license: GPL-2.0-or-later (https://telegram.org/apps#telegram-for-ios)
+- License in Digues: elected under GPL-3.0-or-later
+- Local changes (2026-12-29): ported the 5 activity animations onto pure AppKit (`NSView` + CoreGraphics + `CADisplayLink`) respecting `effectiveAppearance` and `PowerSaving.reducesMotion`.
+
 ### ThorVG (`Packages/ThorVG`)
 
 - Upstream: ThorVG (https://github.com/thorvg/thorvg)

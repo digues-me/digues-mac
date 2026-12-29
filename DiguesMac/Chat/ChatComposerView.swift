@@ -845,6 +845,10 @@ final class ChatComposerView: NSView, NSTextViewDelegate, NSPopoverDelegate {
                 focus()
             })
         picker.onResize = { [weak popover] size in popover?.contentSize = size }
+        picker.onActivity = { [weak self] kind in
+            guard let self, !self.publishedVoicePresence else { return }
+            PresenceStore.shared.publish(kind: kind, accountId: self.store.accountId, chatId: self.store.chatId)
+        }
         popover.contentViewController = picker
         popover.show(relativeTo: emoji.bounds, of: emoji, preferredEdge: .minY)
     }

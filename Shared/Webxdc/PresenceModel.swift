@@ -60,7 +60,12 @@ enum PresenceKind: String, Sendable, Equatable, Hashable, CaseIterable {
     case typing
     case recordingVoice = "recording_voice"
     case recordingVideo = "recording_video"
+    case choosingSticker = "choosing_sticker"
+    case choosingGif = "choosing_gif"
     case uploading
+    case uploadingPhoto = "uploading_photo"
+    case uploadingVideo = "uploading_video"
+    case uploadingFile = "uploading_file"
     case idle
     case thinking
     case searching
@@ -72,18 +77,25 @@ enum PresenceKind: String, Sendable, Equatable, Hashable, CaseIterable {
 
     nonisolated var isBotOnly: Bool {
         switch self {
-        case .typing, .recordingVoice, .recordingVideo, .uploading, .idle: false
-        case .thinking, .searching, .working, .waitingForUser, .speaking, .done, .error: true
+        case .typing, .recordingVoice, .recordingVideo, .choosingSticker, .choosingGif,
+            .uploading, .uploadingPhoto, .uploadingVideo, .uploadingFile, .idle:
+            false
+        case .thinking, .searching, .working, .waitingForUser, .speaking, .done, .error:
+            true
         }
     }
 
     var localizedFallbackLabel: String? {
         switch self {
         case .idle: nil
-        case .typing: String(localized: "Typing…")
-        case .recordingVoice: String(localized: "Recording voice…")
-        case .recordingVideo: String(localized: "Recording video…")
-        case .uploading: String(localized: "Uploading…")
+        case .typing: String(localized: "typing")
+        case .recordingVoice: String(localized: "recording audio")
+        case .recordingVideo: String(localized: "recording video")
+        case .choosingSticker: String(localized: "choosing a sticker")
+        case .choosingGif: String(localized: "choosing a GIF")
+        case .uploading, .uploadingFile: String(localized: "sending file")
+        case .uploadingPhoto: String(localized: "sending photo")
+        case .uploadingVideo: String(localized: "sending video")
         case .thinking: String(localized: "Thinking…")
         case .searching: String(localized: "Searching…")
         case .working: String(localized: "Working…")
@@ -92,6 +104,16 @@ enum PresenceKind: String, Sendable, Equatable, Hashable, CaseIterable {
         case .done: String(localized: "Done")
         case .error: String(localized: "Error")
         }
+    }
+
+    /// Picks the specific upload activity for an outgoing attachment batch, or `nil` for instant stickers/voice notes.
+    nonisolated static func uploadingKind(for viewtypes: [String]) -> PresenceKind? {
+        guard !viewtypes.isEmpty else { return nil }
+        if viewtypes.allSatisfy({ $0 == "Sticker" || $0 == "Voice" }) { return nil }
+        if viewtypes.allSatisfy({ $0 == "Image" || $0 == "Gif" }) { return .uploadingPhoto }
+        if viewtypes.allSatisfy({ $0 == "Video" }) { return .uploadingVideo }
+        if viewtypes.allSatisfy({ $0 == "File" || $0 == "Audio" }) { return .uploadingFile }
+        return .uploading
     }
 }
 
@@ -120,9 +142,19 @@ struct PresenceEvent: Sendable, Equatable {
             let vNum = root["v"] as? NSNumber, CFGetTypeID(vNum) != CFBooleanGetTypeID(),
             vNum.doubleValue == Double(vNum.intValue), vNum.intValue == 1,
             let t = root["t"] as? String, t == "presence",
-            let rawKind = root["kind"] as? String,
-            let kind = PresenceKind(rawValue: rawKind)
+            let rawKind = root["kind"] as? String
         else { return nil }
+
+        let kind: PresenceKind
+        if let direct = PresenceKind(rawValue: rawKind) {
+            kind = direct
+        } else if let rawFallback = root["fallback"] as? String,
+            let fallback = PresenceKind(rawValue: rawFallback)
+        {
+            kind = fallback
+        } else {
+            return nil
+        }
 
         if !isBot && kind.isBotOnly { return nil }
 
@@ -177,26 +209,61 @@ struct PresenceEvent: Sendable, Equatable {
     }
 }
 
-/// Pure reducer tracking monotonic `n` per `sid` across `webxdc_realtime` presence frames.
+/// Pure reducer tracking monotonic `n` per `sid` across `webxdc_realtime` presence and online frames.
 struct PresenceFrameReducer: Sendable, Equatable {
+    struct AppliedFrame: Sendable, Equatable {
+        let sid: String
+        let event: PresenceEvent
+    }
+
+    struct AppliedOnlineFrame: Sendable, Equatable {
+        let sid: String
+        let heartbeat: LivePresence.OnlineHeartbeat
+    }
+
     nonisolated static let maxTrackedSids = 32
     private(set) var lastSeqBySid: [String: UInt32] = [:]
     private var sidOrder: [String] = []
     private(set) var current: PresenceEvent?
 
     mutating func apply(_ frameData: Data, isBot: Bool, isGroup: Bool) -> PresenceEvent? {
+        applyFrame(frameData, isBot: isBot, isGroup: isGroup)?.event
+    }
+
+    mutating func applyFrame(
+        _ frameData: Data, isBot: Bool, isGroup: Bool, ignoreFrom: String? = nil
+    ) -> AppliedFrame? {
         guard let frame = WebxdcRealtimeFrame.decodeControl(frameData) else { return nil }
-        if let prev = lastSeqBySid[frame.sid], frame.seq <= prev { return nil }
         guard let event = PresenceEvent.parse(frame.body, isBot: isBot, isGroup: isGroup) else { return nil }
-        if lastSeqBySid[frame.sid] == nil {
-            sidOrder.append(frame.sid)
+        if !isBot {
+            if let ignoreFrom {
+                guard let from = event.from, from != ignoreFrom else { return nil }
+            }
+        }
+        guard record(sid: frame.sid, seq: frame.seq) else { return nil }
+        current = event
+        return AppliedFrame(sid: frame.sid, event: event)
+    }
+
+    mutating func applyOnlineFrame(_ frameData: Data, ignoreFrom: String) -> AppliedOnlineFrame? {
+        guard let frame = WebxdcRealtimeFrame.decodeControl(frameData) else { return nil }
+        guard let heartbeat = LivePresence.OnlineHeartbeat.parse(frame.body),
+            heartbeat.from != ignoreFrom
+        else { return nil }
+        guard record(sid: frame.sid, seq: frame.seq) else { return nil }
+        return AppliedOnlineFrame(sid: frame.sid, heartbeat: heartbeat)
+    }
+
+    private mutating func record(sid: String, seq: UInt32) -> Bool {
+        if let prev = lastSeqBySid[sid], seq <= prev { return false }
+        if lastSeqBySid[sid] == nil {
+            sidOrder.append(sid)
             if sidOrder.count > Self.maxTrackedSids {
                 let evicted = sidOrder.removeFirst()
                 lastSeqBySid.removeValue(forKey: evicted)
             }
         }
-        lastSeqBySid[frame.sid] = frame.seq
-        current = event
-        return event
+        lastSeqBySid[sid] = seq
+        return true
     }
 }
