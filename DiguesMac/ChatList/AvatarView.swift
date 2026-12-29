@@ -209,6 +209,7 @@ final class AvatarView: NSView {
                 CATransaction.setAnimationDuration(0.18)
                 self.videoLayer.opacity = 1
                 CATransaction.commit()
+                self.picture.isHidden = true
             }
         }
         player.play()
@@ -227,6 +228,7 @@ final class AvatarView: NSView {
         CATransaction.setDisableActions(true)
         videoLayer.opacity = 0
         CATransaction.commit()
+        picture.isHidden = false
         MacBotAvatarListPlaybackPool.shared.release(id: poolId)
     }
 
