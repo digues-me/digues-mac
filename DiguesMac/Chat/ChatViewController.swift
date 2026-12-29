@@ -202,13 +202,22 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
 
     required init?(coder: NSCoder) { nil }
 
-    func preload(in size: CGSize) async {
-        observeEvents()
+    /// Configures the pane synchronously so a click swaps immediately on frame 0 while history loads in the background.
+    func prepareForImmediateDisplay(in size: CGSize) {
         store.opensAtFirstUnread = initialMessage == nil
-        async let wallpapers: Void = AppearanceStore.shared.prepareWallpapers()
-        await ChatPreload.load(store, timeout: Snapshot.isEnabled ? .seconds(5) : .milliseconds(120))
-        await wallpapers
-        guard !Task.isCancelled else { return }
+        justPreloaded = true
+        store.reload()
+        bindPane(in: size)
+        if let initialMessage { history.jump(to: initialMessage) }
+        Task { [weak self] in
+            await AppearanceStore.shared.prepareWallpapers()
+            guard !Task.isCancelled, let self else { return }
+            await self.history.prepareWallpaper()
+        }
+        mentionsTask = Task { [weak self] in await self?.prepareMentions() }
+    }
+
+    private func bindPane(in size: CGSize) {
         view.frame = CGRect(origin: .zero, size: size)
         // Lay out the pane before binding history so the first measurement uses the real width instead of 640 pt.
         view.layoutSubtreeIfNeeded()
@@ -229,11 +238,21 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         history.composerField = { [weak composer] in composer?.fieldInWindow }
         history.contextMenu = { [weak self] in self?.showMessageMenu(for: $0, link: $1, at: $2) }
         history.bind()
+        loop = ObservationLoop { [weak self] in self?.apply() }
+        view.layoutSubtreeIfNeeded()
+    }
+
+    func preload(in size: CGSize) async {
+        observeEvents()
+        store.opensAtFirstUnread = initialMessage == nil
+        async let wallpapers: Void = AppearanceStore.shared.prepareWallpapers()
+        await ChatPreload.load(store, timeout: Snapshot.isEnabled ? .seconds(5) : .milliseconds(120))
+        await wallpapers
+        guard !Task.isCancelled else { return }
+        bindPane(in: size)
         await history.prepareWallpaper()
         guard !Task.isCancelled else { return }
         mentionsTask = Task { [weak self] in await self?.prepareMentions() }
-        loop = ObservationLoop { [weak self] in self?.apply() }
-        view.layoutSubtreeIfNeeded()
         if let initialMessage { history.jump(to: initialMessage) }
         justPreloaded = true
     }

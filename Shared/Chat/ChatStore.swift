@@ -172,7 +172,7 @@ final class ChatStore {
     }
     private var readUnreadBoundary = false
 
-    private let pageSize = 100
+    private let pageSize = 50
     /// `get_messages` runs serially per RPC in core; splitting into parallel chunks lets core's DB pool overlap them.
     private nonisolated static let messageFetchChunkSize = 25
     /// Upper bound on concurrent metadata RPCs (`call_info`, `get_message_reactions`, `parseVCard`).

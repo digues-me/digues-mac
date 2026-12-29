@@ -31,9 +31,11 @@ final class MainSplitViewController: NSSplitViewController {
     private var eventToken: UUID?
     private var switching: Task<Void, Never>?
     private var opening: Task<Void, Never>?
+    private var prewarmTask: Task<Void, Never>?
     private var webxdcRouteTask: Task<Void, Never>?
     private weak var loadingChat: ChatViewController?
-    private static let cachedChatLimit = 8
+    private static let cachedChatLimit = 16
+    private static let prewarmChatLimit = 6
     private var chatCache: [Int: ChatViewController] = [:]
     private var chatCacheOrder: [Int] = []
     private var requestedId: Int?
@@ -143,6 +145,9 @@ final class MainSplitViewController: NSSplitViewController {
             self.folders.syncNow()
         }
         folders.syncNow()
+        if !Snapshot.isEnabled {
+            list.whenLoaded { [weak self] in self?.prewarmTopChats() }
+        }
         NotificationCenter.default.addObserver(
             self, selector: #selector(appDidBecomeActive), name: NSApplication.didBecomeActiveNotification, object: nil)
     }
@@ -252,6 +257,55 @@ final class MainSplitViewController: NSSplitViewController {
         }
     }
 
+    private func makeChatController(chatId: Int, item: ChatListItem?, messageId: Int?) -> ChatViewController {
+        let next = ChatViewController(session: session, accountId: accountId, chatId: chatId, item: item, messageId: messageId)
+        next.onCall = { [weak self, weak next] video in
+            guard let store = next?.store, CallManager.canCall(store.chat, peer: store.peer), let chat = store.chat else {
+                return
+            }
+            self?.startCall(in: chat, video: video)
+        }
+        installInfo(in: next)
+        next.selfName = { [model, accountId] in model.profiles.name(of: accountId) }
+        next.profiles = { [model] in model.profiles.profiles }
+        next.onDeleted = { [weak self] in self?.chatWasDeleted($0) }
+        next.onOpenChat = { [weak self] in self?.open(chatId: $0) }
+        return next
+    }
+
+    private func prewarmTopChats() {
+        guard prewarmTask == nil, !Snapshot.isEnabled else { return }
+        let candidates: [ChatListItem] = Array(
+            list.chatStore.rows.compactMap { row -> ChatListItem? in
+                guard case .chat(let item) = row else { return nil }
+                return item
+            }.prefix(Self.prewarmChatLimit))
+        guard !candidates.isEmpty else { return }
+        prewarmTask = Task { [weak self] in
+            for item in candidates {
+                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                guard let self, !Task.isCancelled, case .ready(self.accountId) = self.model.phase else { return }
+                guard self.chatCache[item.id] == nil, self.requestedId != item.id,
+                    self.chatCache.count < Self.cachedChatLimit
+                else { continue }
+                let size = self.detailHost.view.bounds.size
+                guard size.width > 0, size.height > 0 else { continue }
+                let warm = self.makeChatController(chatId: item.id, item: item, messageId: nil)
+                await warm.preload(in: size)
+                guard !Task.isCancelled, case .ready(self.accountId) = self.model.phase else {
+                    warm.abandonPreload()
+                    return
+                }
+                guard self.chatCache[item.id] == nil, self.requestedId != item.id else {
+                    warm.abandonPreload()
+                    continue
+                }
+                warm.stopObserving()
+                self.rememberChat(warm)
+            }
+        }
+    }
+
     private func open(chatId: Int, item: ChatListItem?, messageId: Int?) {
         onNavigate?()
         if requestedId == chatId, let current = detailHost.currentChat, current.store.chatId == chatId {
@@ -274,18 +328,13 @@ final class MainSplitViewController: NSSplitViewController {
             if let messageId { cached.jump(to: messageId) }
             return
         }
-        let next = ChatViewController(session: session, accountId: accountId, chatId: chatId, item: item, messageId: messageId)
-        next.onCall = { [weak self, weak next] video in
-            guard let store = next?.store, CallManager.canCall(store.chat, peer: store.peer), let chat = store.chat else {
-                return
-            }
-            self?.startCall(in: chat, video: video)
+        let next = makeChatController(chatId: chatId, item: item, messageId: messageId)
+        if !Snapshot.isEnabled {
+            next.prepareForImmediateDisplay(in: detailHost.view.bounds.size)
+            rememberChat(next)
+            detailHost.setChat(next)
+            return
         }
-        installInfo(in: next)
-        next.selfName = { [model, accountId] in model.profiles.name(of: accountId) }
-        next.profiles = { [model] in model.profiles.profiles }
-        next.onDeleted = { [weak self] in self?.chatWasDeleted($0) }
-        next.onOpenChat = { [weak self] in self?.open(chatId: $0) }
         loadingChat = next
         opening = Task { [weak self, detailHost] in
             await next.preload(in: detailHost.view.bounds.size)
@@ -406,6 +455,7 @@ final class MainSplitViewController: NSSplitViewController {
         NotificationCenter.default.removeObserver(self, name: NSApplication.didBecomeActiveNotification, object: nil)
         if let eventToken { session.macEvents.unregister(eventToken) }
         opening?.cancel()
+        prewarmTask?.cancel()
         switching?.cancel()
         webxdcRouteTask?.cancel()
         routeLoop?.cancel()
