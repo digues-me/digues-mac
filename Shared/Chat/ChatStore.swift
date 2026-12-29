@@ -190,19 +190,39 @@ final class ChatStore {
         didSet { historyItemsRevision += 1 }
     }
     private var historyItemsRevision = 0
-    @ObservationIgnored private var cachedHistoryItems: (revision: Int, nativeRevision: Int, items: [HistoryItem])?
+    @ObservationIgnored private var cachedHistoryItems:
+        (revision: Int, nativeRevision: Int, askRevision: Int, items: [HistoryItem])?
     @ObservationIgnored private var batchReloadDepth = 0
     @ObservationIgnored private var deferredBatchReload = false
 
     var historyItems: [HistoryItem] {
         let revision = historyItemsRevision
         let nativeRevision = WebxdcNativeStore.shared.revision
-        if let cached = cachedHistoryItems, cached.revision == revision, cached.nativeRevision == nativeRevision {
+        let askRevision = AskStore.shared.revision
+        if let cached = cachedHistoryItems, cached.revision == revision, cached.nativeRevision == nativeRevision,
+            cached.askRevision == askRevision
+        {
             return cached.items
         }
         let items = buildHistoryItems()
-        cachedHistoryItems = (revision, nativeRevision, items)
+        cachedHistoryItems = (revision, nativeRevision, askRevision, items)
         return items
+    }
+
+    /// True while an incoming 1:1 bot `.ask.xdc` card is still waiting for its opening snapshot (`seq: 1`),
+    /// preventing a generic "Ask / App / Open" bubble flash before the native card can render.
+    private static func isPendingNativeAsk(
+        _ message: ChatMessage, accountId: Int, isSingle: Bool, isPeerBot: Bool
+    ) -> Bool {
+        guard isSingle, isPeerBot, !message.isOutgoing, message.viewType == "Webxdc" else { return false }
+        if let resolution = WebxdcNativeStore.shared.resolution(accountId: accountId, messageId: message.id) {
+            if case .supported(.askV1) = resolution {
+                return AskStore.shared.state(accountId: accountId, messageId: message.id)?.snapshot == nil
+            }
+            return false
+        }
+        guard let lower = message.fileName?.lowercased() else { return false }
+        return lower.hasSuffix(".ask.xdc")
     }
 
     private static func isSilentNativeWebxdc(
@@ -271,6 +291,8 @@ final class ChatStore {
                 || Self.isSilentNativeWebxdc(
                     message, accountId: accountId, isSingle: isSingle, isPeerBot: isPeerBot,
                     pendingWebxdcIds: pendingNativeIds)
+                || Self.isPendingNativeAsk(
+                    message, accountId: accountId, isSingle: isSingle, isPeerBot: isPeerBot)
             if hidden, seenUnreadBoundary, effectiveUnreadBoundary == message.id {
                 effectiveUnreadBoundary = nil
             } else if !hidden, seenUnreadBoundary, effectiveUnreadBoundary == nil {

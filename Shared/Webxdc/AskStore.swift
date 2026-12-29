@@ -13,6 +13,7 @@ import Observation
     private var errors: [WebxdcStore.Key: String] = [:]
     private var expandedDetails: [WebxdcStore.Key: Set<String>] = [:]
     private var expandedResolvedCards: Set<WebxdcStore.Key> = []
+    private(set) var revision = 0
     @ObservationIgnored private var lastSerials: [WebxdcStore.Key: Int] = [:]
     @ObservationIgnored private var accessOrder: [WebxdcStore.Key] = []
     @ObservationIgnored private var loads: [WebxdcStore.Key: Coalescer] = [:]
@@ -33,6 +34,7 @@ import Observation
         errors.removeAll()
         expandedDetails.removeAll()
         expandedResolvedCards.removeAll()
+        revision &+= 1
         lastSerials.removeAll()
         accessOrder.removeAll()
         loads.removeAll()
@@ -50,6 +52,7 @@ import Observation
         errors = errors.filter { $0.key.accountId != accountId }
         expandedDetails = expandedDetails.filter { $0.key.accountId != accountId }
         expandedResolvedCards = expandedResolvedCards.filter { $0.accountId != accountId }
+        revision &+= 1
         lastSerials = lastSerials.filter { $0.key.accountId != accountId }
         accessOrder.removeAll { $0.accountId == accountId }
         loads = loads.filter { $0.key.accountId != accountId }
@@ -150,6 +153,7 @@ import Observation
             lastSerials[key] = result.lastSerial
             if states[key] != result.state {
                 states[key] = result.state
+                revision &+= 1
             }
             if let nextSeq = result.state.snapshot?.seq, let existing = drafts[key], existing.seq != nextSeq {
                 drafts[key] = nil
@@ -226,6 +230,7 @@ import Observation
         let startedAccountGen = accountGenerations[key.accountId] ?? 0
         generations[key] = submitGen
         states[key] = AskReducedState(snapshot: snapshot, pendingAction: encoded.action)
+        revision &+= 1
 
         do {
             _ = try await client.request(
@@ -243,6 +248,7 @@ import Observation
                 states[key]?.snapshot == snapshot
             {
                 states[key] = current
+                revision &+= 1
             } else {
                 Task { await load(accountId: key.accountId, messageId: key.messageId) }
             }

@@ -81,7 +81,7 @@ extension ChatStore {
                         let needsNativeLoad =
                             resolution == nil
                             || (resolution == .supported(.askV1)
-                                && AskStore.shared.state(accountId: accountId, messageId: message.id) == nil)
+                                && AskStore.shared.state(accountId: accountId, messageId: message.id)?.snapshot == nil)
                             || (resolution == .supported(.botAvatarV1)
                                 && BotAvatarStore.shared.avatar(accountId: accountId, chatId: message.chatId) == nil)
                             || (resolution == .supported(.botConfigV1)
