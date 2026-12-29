@@ -12,9 +12,18 @@ final class BotHeaderAvatarView: NSView {
     private let customLayer = CALayer()
     private let deckA = AVPlayerLayer()
     private let deckB = AVPlayerLayer()
-    private let playerA = AVPlayer()
-    private let playerB = AVPlayer()
+    private let playerA = AVQueuePlayer()
+    private let playerB = AVQueuePlayer()
+    private var looperA: AVPlayerLooper?
+    private var looperB: AVPlayerLooper?
     private let ringLayer = CAShapeLayer()
+
+    private struct PendingVideo {
+        let url: URL
+        let loop: Bool
+        let cacheKey: String
+        let targetPresence: PresenceStore.ActivePresence?
+    }
 
     private var chat: ChatInfo?
     private var item: ChatListItem?
@@ -25,6 +34,9 @@ final class BotHeaderAvatarView: NSView {
     private var finishedTerminalPresence: PresenceStore.ActivePresence?
     private var playbackTask: Task<Void, Never>?
     private var terminalSettleTask: Task<Void, Never>?
+    private var dwellTask: Task<Void, Never>?
+    private var pendingVideo: PendingVideo?
+    private var lastVideoStartedAt: ContinuousClock.Instant?
     private var playingCacheKey: String?
     private var activeDeckIsA = true
     private var videoGeneration = 0
@@ -37,6 +49,8 @@ final class BotHeaderAvatarView: NSView {
     private var isAnimatingBreathing = false
     private var breathingSize: CGSize = .zero
     private var isAnimatingRing = false
+
+    private static let minimumVideoDwell: Duration = .milliseconds(950)
 
     override var isFlipped: Bool { true }
 
@@ -107,6 +121,9 @@ final class BotHeaderAvatarView: NSView {
     isolated deinit {
         playbackTask?.cancel()
         terminalSettleTask?.cancel()
+        dwellTask?.cancel()
+        looperA?.disableLooping()
+        looperB?.disableLooping()
         videoReadyObservation?.invalidate()
         if let videoEndObserver { NotificationCenter.default.removeObserver(videoEndObserver) }
         for obs in windowObservers { NotificationCenter.default.removeObserver(obs) }
@@ -294,6 +311,18 @@ final class BotHeaderAvatarView: NSView {
 
         if case .video(let url) = clip.media {
             guard playingCacheKey != clip.cacheKey else { return }
+            if clip.loop, let started = lastVideoStartedAt, playingCacheKey != nil {
+                let elapsed = ContinuousClock.now - started
+                if elapsed < Self.minimumVideoDwell {
+                    pendingVideo = PendingVideo(
+                        url: url, loop: clip.loop, cacheKey: clip.cacheKey, targetPresence: presence)
+                    scheduleVideoDwellFlush(remaining: Self.minimumVideoDwell - elapsed)
+                    return
+                }
+            }
+            dwellTask?.cancel()
+            dwellTask = nil
+            pendingVideo = nil
             playbackTask?.cancel()
             playbackTask = nil
             playingCacheKey = clip.cacheKey
@@ -393,8 +422,40 @@ final class BotHeaderAvatarView: NSView {
         refreshPlaybackAndAnimations()
     }
 
-    private func player(forIsA isA: Bool) -> AVPlayer { isA ? playerA : playerB }
+    private func player(forIsA isA: Bool) -> AVQueuePlayer { isA ? playerA : playerB }
     private func deck(forIsA isA: Bool) -> AVPlayerLayer { isA ? deckA : deckB }
+
+    private func clearVideoDeck(isA: Bool) {
+        if isA {
+            looperA?.disableLooping()
+            looperA = nil
+            playerA.pause()
+            playerA.removeAllItems()
+        } else {
+            looperB?.disableLooping()
+            looperB = nil
+            playerB.pause()
+            playerB.removeAllItems()
+        }
+    }
+
+    private func scheduleVideoDwellFlush(remaining: Duration) {
+        guard dwellTask == nil else { return }
+        dwellTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: remaining)
+            } catch {
+                return
+            }
+            guard let self else { return }
+            self.dwellTask = nil
+            guard let next = self.pendingVideo, self.shouldAnimate else { return }
+            self.pendingVideo = nil
+            guard self.playingCacheKey != next.cacheKey else { return }
+            self.playingCacheKey = next.cacheKey
+            self.startVideoClip(url: next.url, loop: next.loop, targetPresence: next.targetPresence)
+        }
+    }
 
     private func startVideoClip(url: URL, loop: Bool, targetPresence: PresenceStore.ActivePresence?) {
         videoGeneration += 1
@@ -409,12 +470,27 @@ final class BotHeaderAvatarView: NSView {
 
         let incomingIsA = !activeDeckIsA
         let outgoingIsA = activeDeckIsA
+        clearVideoDeck(isA: incomingIsA)
+
         let incomingPlayer = player(forIsA: incomingIsA)
         let incomingDeck = deck(forIsA: incomingIsA)
         let outgoingDeck = deck(forIsA: outgoingIsA)
 
         let item = AVPlayerItem(url: url)
-        incomingPlayer.replaceCurrentItem(with: item)
+        if loop {
+            let looper = AVPlayerLooper(player: incomingPlayer, templateItem: item)
+            if incomingIsA { looperA = looper } else { looperB = looper }
+        } else {
+            incomingPlayer.insert(item, after: nil)
+            videoEndObserver = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.videoGeneration == gen else { return }
+                    self.handleNonLoopingFinished(for: targetPresence)
+                }
+            }
+        }
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -423,27 +499,17 @@ final class BotHeaderAvatarView: NSView {
         outgoingDeck.zPosition = 1
         CATransaction.commit()
 
-        videoEndObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.videoGeneration == gen else { return }
-                if loop {
-                    let p = self.player(forIsA: incomingIsA)
-                    await p.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
-                    guard self.videoGeneration == gen, self.shouldAnimate else { return }
-                    p.play()
-                } else {
-                    self.handleNonLoopingFinished(for: targetPresence)
-                }
-            }
-        }
+        incomingPlayer.play()
 
-        videoReadyObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
-            guard observed.status == .readyToPlay else { return }
-            Task { @MainActor [weak self] in
-                guard let self, self.videoGeneration == gen else { return }
-                self.revealVideoDeck(incomingIsA: incomingIsA, outgoingIsA: outgoingIsA, gen: gen)
+        if incomingDeck.isReadyForDisplay {
+            revealVideoDeck(incomingIsA: incomingIsA, outgoingIsA: outgoingIsA, gen: gen)
+        } else {
+            videoReadyObservation = incomingDeck.observe(\.isReadyForDisplay, options: [.new]) { [weak self] observed, _ in
+                guard observed.isReadyForDisplay else { return }
+                Task { @MainActor [weak self] in
+                    guard let self, self.videoGeneration == gen else { return }
+                    self.revealVideoDeck(incomingIsA: incomingIsA, outgoingIsA: outgoingIsA, gen: gen)
+                }
             }
         }
     }
@@ -455,46 +521,49 @@ final class BotHeaderAvatarView: NSView {
             stopVideoPlayback()
             return
         }
-        let incomingPlayer = player(forIsA: incomingIsA)
+        activeDeckIsA = incomingIsA
+        lastVideoStartedAt = ContinuousClock.now
+
         let incomingDeck = deck(forIsA: incomingIsA)
         let outgoingDeck = deck(forIsA: outgoingIsA)
-        incomingPlayer.play()
+        let simultaneousFade = isFloating
+        let duration: CFTimeInterval = simultaneousFade ? 0.14 : 0.25
 
         CATransaction.begin()
-        CATransaction.setAnimationDuration(0.12)
+        CATransaction.setAnimationDuration(duration)
         CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeInEaseOut))
         CATransaction.setCompletionBlock { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.videoGeneration == gen else { return }
                 let outgoingDeck = self.deck(forIsA: outgoingIsA)
-                let outgoingPlayer = self.player(forIsA: outgoingIsA)
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
                 outgoingDeck.opacity = 0
                 CATransaction.commit()
-                outgoingPlayer.pause()
-                outgoingPlayer.replaceCurrentItem(with: nil)
-                self.activeDeckIsA = incomingIsA
+                self.clearVideoDeck(isA: outgoingIsA)
             }
         }
         incomingDeck.opacity = 1
-        outgoingDeck.opacity = 0
+        if simultaneousFade {
+            outgoingDeck.opacity = 0
+        }
         CATransaction.commit()
         customLayer.isHidden = true
     }
 
     private func stopVideoPlayback() {
         videoGeneration += 1
+        dwellTask?.cancel()
+        dwellTask = nil
+        pendingVideo = nil
         videoReadyObservation?.invalidate()
         videoReadyObservation = nil
         if let videoEndObserver {
             NotificationCenter.default.removeObserver(videoEndObserver)
             self.videoEndObserver = nil
         }
-        playerA.pause()
-        playerA.replaceCurrentItem(with: nil)
-        playerB.pause()
-        playerB.replaceCurrentItem(with: nil)
+        clearVideoDeck(isA: true)
+        clearVideoDeck(isA: false)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         deckA.opacity = 0
@@ -579,7 +648,7 @@ final class BotHeaderAvatarView: NSView {
     }
 
     private func updateRingAppearance() {
-        if isFloating {
+        if avatar != nil {
             if isAnimatingRing {
                 isAnimatingRing = false
                 ringLayer.removeAnimation(forKey: "botHeaderRingPulse")
