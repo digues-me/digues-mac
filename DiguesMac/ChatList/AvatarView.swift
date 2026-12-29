@@ -79,10 +79,14 @@ final class AvatarView: NSView {
     func show(_ item: ChatListItem, accountId: Int? = nil, animateIdle: Bool = false) {
         if !item.isDeviceTalk, !item.isSelfTalk, let accountId,
             let cached = BotAvatarStore.shared.chatListAvatar(accountId: accountId, chatId: item.id),
-            cached.presentation == .floating,
+            cached.presentation == .floating || (animateIdle && cached.idleVideoURL != nil),
             let poster = AvatarImages.image(atPath: cached.posterURL.path, pixelSize: 200)
         {
-            showFloating(poster: poster, idleVideoURL: animateIdle ? cached.idleVideoURL : nil)
+            showBotAvatar(
+                poster: poster,
+                idleVideoURL: animateIdle ? cached.idleVideoURL : nil,
+                floating: cached.presentation == .floating
+            )
             return
         }
         show(
@@ -118,14 +122,16 @@ final class AvatarView: NSView {
         initials.isHidden = image != nil
     }
 
-    private func showFloating(poster: CGImage, idleVideoURL: URL?) {
-        isFloating = true
-        layer?.masksToBounds = false
-        layer?.cornerRadius = 0
+    private func showBotAvatar(poster: CGImage, idleVideoURL: URL?, floating: Bool) {
+        isFloating = floating
+        layer?.masksToBounds = !floating
+        layer?.cornerRadius = floating ? 0 : min(bounds.width, bounds.height) / 2
+        layer?.shadowOpacity = 0
         gradient.isHidden = true
         initials.isHidden = true
         symbol.isHidden = true
-        picture.contentsGravity = .resizeAspect
+        picture.contentsGravity = floating ? .resizeAspect : .resizeAspectFill
+        videoLayer.videoGravity = floating ? .resizeAspect : .resizeAspectFill
         picture.contents = poster
         if self.idleVideoURL != idleVideoURL {
             tearDownIdlePlayer()
@@ -167,7 +173,7 @@ final class AvatarView: NSView {
     }
 
     private var shouldPlayIdleVideo: Bool {
-        guard isFloating, idleVideoURL != nil,
+        guard idleVideoURL != nil,
             !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
             !ProcessInfo.processInfo.isLowPowerModeEnabled,
             ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue,
