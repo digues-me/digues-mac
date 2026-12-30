@@ -156,6 +156,7 @@ final class AppModel {
             calls.onCallChanged = { [weak self] in self?.reconcileIO() }
             SyncPause.shared.onChange = { [weak self] in
                 guard let self else { return }
+                PresenceStore.shared.setAppForeground(self.scenePhase != .background && !SyncPause.shared.isOn)
                 self.reconcileIO()
                 #if os(iOS)
                     if !SyncPause.shared.isOn, let client = self.client {
@@ -667,6 +668,7 @@ final class AppModel {
 
     func scenePhaseChanged(_ scenePhase: ScenePhase) {
         self.scenePhase = scenePhase
+        PresenceStore.shared.setAppForeground(scenePhase != .background && !SyncPause.shared.isOn)
         // A background launch can fail while iOS protects the account files. Open
         // the stores again when the user returns, after the device is unlocked.
         if scenePhase == .active, session == nil, case .failed = phase {
@@ -675,7 +677,6 @@ final class AppModel {
             Task { await start() }
         }
         if scenePhase == .background {
-            PresenceStore.shared.suspendAll()
             iCloudRefreshTask?.cancel()
             iCloudRefreshTask = nil
             iCloudRefreshToken = nil
@@ -748,10 +749,14 @@ final class AppModel {
                 for id in ids { _ = try? await client.request("stop_io", [id], as: CoreNull.self) }
                 if !wasRunning { NotificationCenter.default.post(name: Self.networkStarted, object: session?.events) }
                 try? await client.startIOForAllAccounts()
+                if wasRunning, !ids.isEmpty {
+                    PresenceStore.shared.handleNetworkRestarted(accountIds: ids)
+                }
                 if !showsWelcome { requestNotificationPermission() }
             } else {
                 // The next start connects through the new proxy anyway.
                 reconnecting = []
+                await PresenceStore.shared.suspendAllAndWait()
                 try? await client.stopIOForAllAccounts()
                 isIORunning = false
             }

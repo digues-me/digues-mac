@@ -23,6 +23,9 @@ enum ChatChange {
                 as: CoreNull.self)
         case .block(let contact, let blocked):
             _ = try await client.request(blocked ? "block_contact" : "unblock_contact", [accountId, contact], as: CoreNull.self)
+            if blocked {
+                await PresenceStore.shared.leave(accountId: accountId, chatId: chatId)
+            }
         case .leave:
             _ = try await client.request("leave_group", [accountId, chatId], as: CoreNull.self)
         case .delete:

@@ -303,9 +303,8 @@ enum WebxdcNativeTrust {
     private static func clearHumanHistoryPlan(
         client: any CoreClient, accountId: Int, chatId: Int, ids: [Int]
     ) async throws -> ClearHistoryPlan {
-        let webxdcIds =
-            (try? await client.request(
-                "get_chat_media", [accountId, chatId, "Webxdc", nil as String?, nil as String?], as: [Int].self)) ?? []
+        let webxdcIds = try await client.request(
+            "get_chat_media", [accountId, chatId, "Webxdc", nil as String?, nil as String?], as: [Int].self)
         guard !webxdcIds.isEmpty else { return ClearHistoryPlan(deleteIds: ids, retainedSilentAnchors: false) }
         let byId = try await client.getMessages(accountId: accountId, messageIds: Array(webxdcIds.suffix(64)))
         let configuredAddr = try? await client.getConfig(accountId: accountId, key: "configured_addr")

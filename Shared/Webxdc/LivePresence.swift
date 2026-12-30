@@ -9,6 +9,7 @@ import Observation
     private static let enabledChatsDefaultsKey = "digues.livePresence.enabledChats.v1"
     private static let disabledChatsDefaultsKey = "digues.livePresence.disabledChats.v1"
     private static let lastAnchorSentDefaultsKey = "digues.livePresence.lastAnchorSent.v1"
+    private static let adoptCutoffDefaultsKey = "digues.livePresence.adoptCutoff.v1"
     nonisolated static let anchorRecreateCooldown: TimeInterval = 24 * 60 * 60
     nonisolated static let idleHysteresisMs = 400
     nonisolated static let onlineHeartbeatIntervalSeconds: TimeInterval = 10
@@ -67,12 +68,17 @@ import Observation
     private var enabledChats: Set<PresenceStore.ChatKey> = []
     private var disabledChats: Set<PresenceStore.ChatKey> = []
     @ObservationIgnored private var lastAnchorSentAt: [PresenceStore.ChatKey: Date] = [:]
+    @ObservationIgnored private var adoptCutoffTimestamp: Int64?
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let now: @Sendable () -> Date
 
     init(defaults: UserDefaults = .standard, now: @escaping @Sendable () -> Date = { .now }) {
         self.defaults = defaults
         self.now = now
+        let hadLegacyState =
+            defaults.object(forKey: Self.disabledChatsDefaultsKey) == nil
+            && (defaults.object(forKey: Self.enabledChatsDefaultsKey) != nil
+                || defaults.object(forKey: Self.lastAnchorSentDefaultsKey) != nil)
         if let saved = defaults.stringArray(forKey: Self.enabledChatsDefaultsKey) {
             for raw in saved {
                 if let key = Self.parseKey(raw) { enabledChats.insert(key) }
@@ -89,6 +95,23 @@ import Observation
                     lastAnchorSentAt[key] = Date(timeIntervalSince1970: timestamp)
                 }
             }
+        }
+        if let savedCutoff = defaults.object(forKey: Self.adoptCutoffDefaultsKey) as? NSNumber {
+            adoptCutoffTimestamp = savedCutoff.int64Value
+        }
+        if hadLegacyState {
+            for key in lastAnchorSentAt.keys where !enabledChats.contains(key) {
+                disabledChats.insert(key)
+            }
+            if adoptCutoffTimestamp == nil {
+                let cutoff = Int64(now().timeIntervalSince1970)
+                adoptCutoffTimestamp = cutoff
+                defaults.set(cutoff, forKey: Self.adoptCutoffDefaultsKey)
+            }
+            persistDisabledChats()
+        } else if defaults.object(forKey: Self.disabledChatsDefaultsKey) == nil {
+            // Stamp fresh installs on first launch so enabling a chat never triggers legacy migration on relaunch.
+            persistDisabledChats()
         }
     }
 
@@ -115,11 +138,17 @@ import Observation
         }
     }
 
+    /// False for pre-upgrade anchors on installs that used Live Status before explicit opt-out tracking existed.
+    func canAdoptAnchor(timestamp: Int64) -> Bool {
+        guard let cutoff = adoptCutoffTimestamp else { return true }
+        return timestamp >= cutoff
+    }
+
     /// Adopts Live Status on a secondary device when the chat is unset and an outgoing anchor already exists.
     @discardableResult
     func adoptIfUnset(accountId: Int, chatId: Int) -> Bool {
         let key = PresenceStore.ChatKey(accountId: accountId, chatId: chatId)
-        guard !enabledChats.contains(key), !disabledChats.contains(key) else { return false }
+        guard !enabledChats.contains(key), !disabledChats.contains(key), lastAnchorSentAt[key] == nil else { return false }
         enabledChats.insert(key)
         persistEnabledChats()
         return true

@@ -81,6 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         Task { @MainActor in
             let canQuit = await Self.canQuit(confirmDiscard: confirmDiscardOnQuit)
             if canQuit {
+                await PresenceStore.shared.suspendAllAndWait()
                 await model.calls.endBeforeQuitting()
                 await BackupSettingsViewController.runningExport?.value
             }

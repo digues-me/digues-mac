@@ -853,6 +853,160 @@ struct LivePresenceTests {
         #expect(!lp.isEnabled(accountId: accountId, chatId: 10))
     }
 
+    @Test @MainActor func upgradeFromPreDisabledTrackingDoesNotReactivateOptedOutChat() async throws {
+        let dir = try Self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let anchorURL = try Self.makeAnchorFile(dir: dir)
+
+        let suiteName = "digues.test.optin-upgrade.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let accountId = 9924
+        // Simulate 0.7.0 state after turning Live Status ON (anchor sent) then OFF (removed from enabledChats, no disabledChats key).
+        defaults.set([String](), forKey: "digues.livePresence.enabledChats.v1")
+        defaults.set(["\(accountId):10": 1_700_000_000.0], forKey: "digues.livePresence.lastAnchorSent.v1")
+
+        let upgradeNow = Date(timeIntervalSince1970: 1_700_001_000)
+        let lp = LivePresence(defaults: defaults, now: { upgradeNow })
+        #expect(!lp.isEnabled(accountId: accountId, chatId: 10))
+        #expect(lp.isExplicitlyDisabled(accountId: accountId, chatId: 10))
+        #expect(!lp.canAdoptAnchor(timestamp: 1_700_000_000))
+        #expect(lp.canAdoptAnchor(timestamp: 1_700_001_000))
+        #expect(!lp.adoptIfUnset(accountId: accountId, chatId: 10))
+
+        let coreOutgoing = LivePresenceTestCore(anchorPath: anchorURL.path, ephemeralTimer: 0, anchorIsOutgoing: true)
+        let events = EventDispatcher(client: coreOutgoing)
+        let store = PresenceStore(livePresence: lp, defaults: defaults, idleHysteresisMs: 0)
+        store.attach(client: coreOutgoing, events: events)
+        defer {
+            store.forget(accountId: accountId)
+            WebxdcNativeStore.shared.forget(accountId: accountId)
+        }
+
+        store.syncHumanChat(
+            accountId: accountId, chatId: 10, isBot: false, isGroup: false, isAccepted: true, ephemeralTimer: 0)
+        #expect(!lp.isEnabled(accountId: accountId, chatId: 10))
+
+        let syncTask = store.syncHumanChat(
+            accountId: accountId, chatId: 11, isBot: false, isGroup: false, isAccepted: true, ephemeralTimer: 0)
+        await syncTask?.value
+        #expect(coreOutgoing.rpcLog.contains("get_messages"))
+        #expect(!lp.isEnabled(accountId: accountId, chatId: 11))
+        #expect(!coreOutgoing.rpcLog.contains("send_webxdc_realtime_advertisement"))
+    }
+
+    @Test @MainActor func freshInstallDoesNotTriggerLegacyMigrationOnRelaunch() {
+        let suiteName = "digues.test.fresh-relaunch.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let firstLaunch = LivePresence(defaults: defaults, now: { Date(timeIntervalSince1970: 1_700_000_000) })
+        #expect(firstLaunch.adoptIfUnset(accountId: 1, chatId: 10))
+
+        let secondLaunch = LivePresence(defaults: defaults, now: { Date(timeIntervalSince1970: 1_700_001_000) })
+        #expect(secondLaunch.isEnabled(accountId: 1, chatId: 10))
+        #expect(secondLaunch.canAdoptAnchor(timestamp: 1))
+        #expect(secondLaunch.adoptIfUnset(accountId: 1, chatId: 11))
+    }
+
+    @Test @MainActor func failedAdvertisementDoesNotMarkJoinedAndRetriesOnNextSync() async throws {
+        let dir = try Self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let anchorURL = try Self.makeAnchorFile(dir: dir)
+
+        let suiteName = "digues.test.adv-retry.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let accountId = 9925
+        let lp = LivePresence(defaults: defaults)
+        lp.setEnabled(true, accountId: accountId, chatId: 10)
+
+        let core = LivePresenceTestCore(anchorPath: anchorURL.path, ephemeralTimer: 0, failAdvertisements: 1)
+        let events = EventDispatcher(client: core)
+        let store = PresenceStore(livePresence: lp, defaults: defaults, idleHysteresisMs: 0)
+        store.attach(client: core, events: events)
+        defer {
+            store.forget(accountId: accountId)
+            WebxdcNativeStore.shared.forget(accountId: accountId)
+        }
+
+        // First sync fails advertisement: must not start sending online heartbeats.
+        let first = store.syncHumanChat(
+            accountId: accountId, chatId: 10, isBot: false, isGroup: false, isAccepted: true, ephemeralTimer: 0)
+        await first?.value
+        await store.drainOperations(accountId: accountId, chatId: 10)
+        #expect(core.sentRealtimePayloads.isEmpty)
+
+        // Next sync retries advertisement on the same anchor and succeeds.
+        let second = store.syncHumanChat(
+            accountId: accountId, chatId: 10, isBot: false, isGroup: false, isAccepted: true, ephemeralTimer: 0)
+        await second?.value
+        await store.drainOperations(accountId: accountId, chatId: 10)
+        #expect(core.rpcLog.filter { $0 == "send_webxdc_realtime_advertisement" }.count == 2)
+        #expect(!core.sentRealtimePayloads.isEmpty)
+    }
+
+    @Test @MainActor func expiredLocalTypingIsNotReplayedOnPeerAdvertisement() async throws {
+        let dir = try Self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let anchorURL = try Self.makeAnchorFile(dir: dir)
+
+        let suiteName = "digues.test.stale-typing.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let accountId = 9926
+        final class Clock: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = Date(timeIntervalSince1970: 1_700_000_000)
+            func now() -> Date { lock.withLock { value } }
+            func advance(_ seconds: TimeInterval) { lock.withLock { value = value.addingTimeInterval(seconds) } }
+        }
+        let clock = Clock()
+        let now: @Sendable () -> Date = { clock.now() }
+
+        let lp = LivePresence(defaults: defaults, now: now)
+        lp.setEnabled(true, accountId: accountId, chatId: 10)
+
+        let core = LivePresenceTestCore(anchorPath: anchorURL.path, ephemeralTimer: 0)
+        let events = EventDispatcher(client: core)
+        let store = PresenceStore(livePresence: lp, defaults: defaults, now: now, idleHysteresisMs: 0)
+        store.attach(client: core, events: events)
+        defer {
+            store.forget(accountId: accountId)
+            WebxdcNativeStore.shared.forget(accountId: accountId)
+        }
+
+        let joinTask = store.syncHumanChat(
+            accountId: accountId, chatId: 10, isBot: false, isGroup: false, isAccepted: true, ephemeralTimer: 0)
+        await joinTask?.value
+        store.publish(kind: .typing, accountId: accountId, chatId: 10)
+        await store.drainOperations(accountId: accountId, chatId: 10)
+
+        // Advance past the 6s typing TTL, then simulate a peer re-advertisement.
+        clock.advance(30)
+        let beforeCount = core.sentRealtimePayloads.count
+        let adEvent = try JSONDecoder().decode(
+            CoreEvent.self,
+            from: Data(
+                """
+                {"contextId":\(accountId),"event":{"kind":"WebxdcRealtimeAdvertisementReceived","msgId":2,"chatId":10}}
+                """.utf8))
+        store.handle(adEvent)
+        await store.drainOperations(accountId: accountId, chatId: 10)
+
+        let replayed = core.sentRealtimePayloads.dropFirst(beforeCount)
+        let replayedTyping = replayed.contains { data in
+            guard let frame = WebxdcRealtimeFrame.decodeControl(data),
+                let event = PresenceEvent.parse(frame.body, isBot: false, isGroup: false)
+            else { return false }
+            return event.kind == .typing
+        }
+        #expect(!replayedTyping)
+    }
+
     private static func realtimeDataEvent(accountId: Int, msgId: Int, data: Data) throws -> CoreEvent {
         let bytes = data.map(String.init).joined(separator: ",")
         let json = """
@@ -867,6 +1021,7 @@ private final class LivePresenceTestCore: CoreClient, @unchecked Sendable {
     let ephemeralTimer: Int
     let anchorIsOutgoing: Bool
     private let lock = NSLock()
+    private var remainingAdFailures: Int
     private var _rpcLog: [String] = []
     private var _sentRealtimePayloads: [Data] = []
     private var waiters: [String: [(targetCount: Int, cont: CheckedContinuation<Void, Never>)]] = [:]
@@ -874,10 +1029,11 @@ private final class LivePresenceTestCore: CoreClient, @unchecked Sendable {
     var rpcLog: [String] { lock.withLock { _rpcLog } }
     var sentRealtimePayloads: [Data] { lock.withLock { _sentRealtimePayloads } }
 
-    init(anchorPath: String, ephemeralTimer: Int, anchorIsOutgoing: Bool = false) {
+    init(anchorPath: String, ephemeralTimer: Int, anchorIsOutgoing: Bool = false, failAdvertisements: Int = 0) {
         self.anchorPath = anchorPath
         self.ephemeralTimer = ephemeralTimer
         self.anchorIsOutgoing = anchorIsOutgoing
+        self.remainingAdFailures = failAdvertisements
     }
 
     func waitForMethod(_ method: String, count targetCount: Int = 1) async throws {
@@ -922,6 +1078,16 @@ private final class LivePresenceTestCore: CoreClient, @unchecked Sendable {
             record(method, payload: Data(bytes))
         } else {
             record(method)
+        }
+        if method == "send_webxdc_realtime_advertisement" {
+            let shouldFail = lock.withLock { () -> Bool in
+                guard remainingAdFailures > 0 else { return false }
+                remainingAdFailures -= 1
+                return true
+            }
+            if shouldFail {
+                throw NSError(domain: "LivePresenceTestCore", code: 1)
+            }
         }
         let json: String
         switch method {

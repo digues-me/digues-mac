@@ -991,9 +991,11 @@ final class ChatComposerView: NSView, NSTextViewDelegate, NSPopoverDelegate {
         }
     }
 
-    func leave() {
+    func leave(publishIdle: Bool = true) {
         publishedVoicePresence = false
-        PresenceStore.shared.publish(kind: .idle, accountId: store.accountId, chatId: store.chatId)
+        if publishIdle {
+            PresenceStore.shared.publish(kind: .idle, accountId: store.accountId, chatId: store.chatId)
+        }
         mediaPopover?.performClose(nil)
         mediaPopover = nil
         lastPaneSize = nil

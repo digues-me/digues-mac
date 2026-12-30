@@ -102,6 +102,11 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
             {
                 self.refreshMentions(force: true)
             }
+            if let self, event.contextId == self.store.accountId, event.chatId == self.store.chatId,
+                event.kind == .unknown("ChatEphemeralTimerModified")
+            {
+                self.syncPresenceChannels(force: true)
+            }
             self?.locations.handle(event)
             self?.store.handle(event)
             self?.search.handle(event)
@@ -203,8 +208,9 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
 
     func abandonPreload() {
         stopObserving()
-        stopPresenceObservation()
-        composer.leave()
+        // A preloaded controller was never shown; avoid tearing down an active controller's shared presence channel.
+        stopPresenceObservation(leaveChannel: shown)
+        composer.leave(publishIdle: shown)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -352,6 +358,11 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
     func setProfileVisible(_ visible: Bool) {
         view.isHidden = visible
         updateVisibility()
+        if visible {
+            leavePresence()
+        } else if isChatActiveForPresence {
+            syncPresenceChannels(force: true)
+        }
     }
 
     func findInChat() {
@@ -698,6 +709,7 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         presenceLoop?.cancel()
         for observer in presenceObservers { NotificationCenter.default.removeObserver(observer) }
         for observer in workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+        for observer in distributedObservers { DistributedNotificationCenter.default().removeObserver(observer) }
         NotificationCenter.default.removeObserver(self)
     }
 }

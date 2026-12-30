@@ -6,7 +6,9 @@ extension ChatViewController {
         let lastMessageId: Int?
         let pendingWebxdcIds: Set<Int>
         let isPeerBot: Bool?
+        let isPeerBlocked: Bool?
         let canSend: Bool?
+        let liveStatusEnabled: Bool
     }
 
     func attachPresence() {
@@ -111,7 +113,7 @@ extension ChatViewController {
             })
     }
 
-    func stopPresenceObservation() {
+    func stopPresenceObservation(leaveChannel: Bool = true) {
         presenceLoop?.cancel()
         presenceLoop = nil
         for task in incomingChecks.values { task.cancel() }
@@ -122,19 +124,29 @@ extension ChatViewController {
         workspaceObservers.removeAll()
         for observer in distributedObservers { DistributedNotificationCenter.default().removeObserver(observer) }
         distributedObservers.removeAll()
-        leavePresence()
+        if leaveChannel {
+            leavePresence()
+        }
     }
 
     func syncPresenceChannels(force: Bool = false) {
         guard isChatActiveForPresence else { return }
         let isSingle = store.chat?.chatType == "Single"
         let isAccepted = store.chat?.isContactRequest != true && store.chat?.canSend == true
-        guard isSingle, isAccepted else { return }
+        let isBlocked = store.peer?.isBlocked == true
+        guard isSingle, isAccepted, !isBlocked else {
+            if store.chat != nil {
+                leavePresence()
+            }
+            return
+        }
         let key = PresenceSyncKey(
             lastMessageId: store.messages.last?.id,
             pendingWebxdcIds: store.pendingWebxdcIds,
             isPeerBot: store.peer?.isBot,
-            canSend: store.chat?.canSend)
+            isPeerBlocked: store.peer?.isBlocked,
+            canSend: store.chat?.canSend,
+            liveStatusEnabled: LivePresence.shared.isEnabled(accountId: store.accountId, chatId: store.chatId))
         guard force || key != lastPresenceSyncKey else { return }
         lastPresenceSyncKey = key
         if store.peer?.isBot == true {

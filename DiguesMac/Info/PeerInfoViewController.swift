@@ -485,7 +485,7 @@ final class PeerInfoViewController: NSViewController {
                 localized: "Requires Digues on both sides. Shows when you're typing, recording or sending files.")
         }
         liveStatusSwitch.state = enabled ? .on : .off
-        liveStatusSwitch.isEnabled = !togglingLiveStatus && timer == 0
+        liveStatusSwitch.isEnabled = !togglingLiveStatus && (timer == 0 || enabled)
     }
 
     @objc private func liveStatusSwitchChanged() {
@@ -520,7 +520,7 @@ final class PeerInfoViewController: NSViewController {
         guard !togglingLiveStatus, enabled != current else { return }
         togglingLiveStatus = true
         applyLiveStatusRow()
-        let timer = store.ephemeralTimer ?? 0
+        let timer = store.ephemeralTimer
         let accepted = chat?.isContactRequest != true && chat?.canSend != false
         Task { [weak self] in
             guard let self else { return }

@@ -51,6 +51,7 @@ import Observation
     private struct LocalActivity: Equatable {
         let kind: PresenceKind
         let ttlMs: Int
+        let expiresAt: Date
     }
 
     private var activeByChat: [ChatKey: ActivePresence] = [:]
@@ -274,26 +275,27 @@ import Observation
     }
 
     /// Joins (or leaves) an accepted 1:1 human Live Status channel when the chat is open and opted in.
+    @discardableResult
     func syncHumanChat(
         accountId: Int, chatId: Int, isBot: Bool, isGroup: Bool, isAccepted: Bool, ephemeralTimer: Int? = nil
-    ) {
-        guard !isBot, !isGroup, isAccepted, let client else { return }
+    ) -> Task<Void, Never>? {
+        guard !isBot, !isGroup, isAccepted, let client else { return nil }
         let chatKey = ChatKey(accountId: accountId, chatId: chatId)
         if let ephemeralTimer, ephemeralTimer > 0 {
             leave(accountId: accountId, chatId: chatId)
-            return
+            return nil
         }
         guard !livePresence.isExplicitlyDisabled(accountId: accountId, chatId: chatId) else {
             leave(accountId: accountId, chatId: chatId)
-            return
+            return nil
         }
         activeChatIds.insert(chatKey)
-        guard isAppForeground else { return }
+        guard isAppForeground else { return nil }
         let gen = backgroundGeneration
         let coalescer = syncCoalescers[chatKey] ?? Coalescer()
         syncCoalescers[chatKey] = coalescer
 
-        coalescer.run { [weak self] in
+        return coalescer.run { [weak self] in
             guard let self, self.isAppForeground, self.backgroundGeneration == gen,
                 self.activeChatIds.contains(chatKey),
                 !self.livePresence.isExplicitlyDisabled(accountId: accountId, chatId: chatId)
@@ -334,7 +336,10 @@ import Observation
             else { return }
 
             if !self.livePresence.isEnabled(accountId: accountId, chatId: chatId) {
-                guard candidates.contains(where: \.isOutgoing),
+                guard
+                    candidates.contains(where: {
+                        $0.isOutgoing && self.livePresence.canAdoptAnchor(timestamp: $0.timestamp)
+                    }),
                     self.livePresence.adoptIfUnset(accountId: accountId, chatId: chatId)
                 else {
                     self.leave(accountId: accountId, chatId: chatId)
@@ -461,7 +466,8 @@ import Observation
         }
 
         let currentTime = now()
-        localActivityByChat[chatKey] = LocalActivity(kind: kind, ttlMs: ttlMs)
+        localActivityByChat[chatKey] = LocalActivity(
+            kind: kind, ttlMs: ttlMs, expiresAt: currentTime.addingTimeInterval(Double(ttlMs) / 1_000.0))
         if let last = lastPublishedByChat[chatKey], last.kind == kind,
             currentTime.timeIntervalSince(last.at) < throttle
         {
@@ -480,7 +486,10 @@ import Observation
                         self.localActivityByChat[chatKey]?.kind == kind,
                         let currentAnchor = self.anchorMsgIdByChat[chatKey]
                     else { return }
-                    self.lastPublishedByChat[chatKey] = (kind, self.now())
+                    let refreshedAt = self.now()
+                    self.localActivityByChat[chatKey] = LocalActivity(
+                        kind: kind, ttlMs: ttlMs, expiresAt: refreshedAt.addingTimeInterval(Double(ttlMs) / 1_000.0))
+                    self.lastPublishedByChat[chatKey] = (kind, refreshedAt)
                     self.enqueueSend(chatKey: chatKey, anchorId: currentAnchor, kind: kind, ttlMs: ttlMs)
                 }
             }
@@ -658,6 +667,14 @@ import Observation
         let entry = ActiveSessionEntry(presence: active, order: nextActiveOrder)
         var sessions = activeBySession[chatKey] ?? [:]
         sessions[sid] = entry
+        if sessions.count > PresenceFrameReducer.maxTrackedSids,
+            let oldest = sessions.min(by: { $0.value.order < $1.value.order })?.key, oldest != sid
+        {
+            sessions.removeValue(forKey: oldest)
+            let evictedKey = PeerSessionKey(chatKey: chatKey, sid: oldest)
+            expiryTasks.removeValue(forKey: evictedKey)?.cancel()
+            idleHysteresisTasks.removeValue(forKey: evictedKey)?.cancel()
+        }
         activeBySession[chatKey] = sessions
         recomputeActive(chatKey: chatKey)
 
@@ -723,14 +740,21 @@ import Observation
         await opsByChat[chatKey]?.value
     }
 
-    /// On iOS foreground / IO restart, core destroyed Iroh and generated a new Node ID; clear cached advertisements
-    /// and immediately rejoin every currently visible chat.
-    private func handleNetworkRestarted() {
-        advertisedAtByMessage.removeAll()
-        for task in secondAdvertiseTasks.values { task.cancel() }
-        secondAdvertiseTasks.removeAll()
+    /// On foreground / IO restart (or per-account reconnect), core destroyed Iroh and generated a new Node ID;
+    /// clear cached advertisements and immediately rejoin affected visible chats.
+    func handleNetworkRestarted(accountIds: Set<Int>? = nil) {
+        if let accountIds {
+            advertisedAtByMessage = advertisedAtByMessage.filter { !accountIds.contains($0.key.accountId) }
+            for (key, task) in secondAdvertiseTasks where accountIds.contains(key.accountId) { task.cancel() }
+            secondAdvertiseTasks = secondAdvertiseTasks.filter { !accountIds.contains($0.key.accountId) }
+        } else {
+            advertisedAtByMessage.removeAll()
+            for task in secondAdvertiseTasks.values { task.cancel() }
+            secondAdvertiseTasks.removeAll()
+        }
 
         let visibleBindings = activeChatIds.compactMap { chatKey -> (ChatKey, Int, ChannelBinding)? in
+            if let accountIds, !accountIds.contains(chatKey.accountId) { return nil }
             guard let anchorId = anchorMsgIdByChat[chatKey],
                 let binding = bindingsByMessage[WebxdcStore.Key(accountId: chatKey.accountId, messageId: anchorId)]
             else { return nil }
@@ -864,10 +888,14 @@ import Observation
     private func bindHumanAnchor(chatKey: ChatKey, messageId: Int, force: Bool, generation: UInt64) async {
         guard isAppForeground, backgroundGeneration == generation else { return }
         joinedHumanChats.insert(chatKey)
-        await bindAndAdvertise(chatKey: chatKey, messageId: messageId, isBot: false, isGroup: false, force: force)
-        guard isAppForeground, backgroundGeneration == generation,
+        let advertised = await bindAndAdvertise(
+            chatKey: chatKey, messageId: messageId, isBot: false, isGroup: false, force: force)
+        guard advertised, isAppForeground, backgroundGeneration == generation,
             joinedHumanChats.contains(chatKey), anchorMsgIdByChat[chatKey] == messageId
-        else { return }
+        else {
+            joinedHumanChats.remove(chatKey)
+            return
+        }
         startOnlineHeartbeat(chatKey: chatKey, anchorId: messageId)
     }
 
@@ -916,6 +944,14 @@ import Observation
             return
         }
         var sids = onlineSidsByChat[chatKey] ?? []
+        if !sids.contains(sid), sids.count >= PresenceFrameReducer.maxTrackedSids, let evicted = sids.first {
+            sids.remove(evicted)
+            let evictedKey = PeerSessionKey(chatKey: chatKey, sid: evicted)
+            onlineExpiryTasks.removeValue(forKey: evictedKey)?.cancel()
+            expiryTasks.removeValue(forKey: evictedKey)?.cancel()
+            idleHysteresisTasks.removeValue(forKey: evictedKey)?.cancel()
+            removeActiveSession(chatKey: chatKey, sid: evicted)
+        }
         sids.insert(sid)
         onlineSidsByChat[chatKey] = sids
         recomputeOnline(chatKey: chatKey)
@@ -935,17 +971,18 @@ import Observation
         }
     }
 
+    @discardableResult
     private func bindAndAdvertise(
         chatKey: ChatKey, messageId: Int, isBot: Bool, isGroup: Bool, force: Bool
-    ) async {
-        guard let client, activeChatIds.contains(chatKey) else { return }
+    ) async -> Bool {
+        guard let client, activeChatIds.contains(chatKey) else { return false }
         if let oldId = anchorMsgIdByChat[chatKey], oldId != messageId {
             let oldKey = WebxdcStore.Key(accountId: chatKey.accountId, messageId: oldId)
             bindingsByMessage.removeValue(forKey: oldKey)
             advertisedAtByMessage.removeValue(forKey: oldKey)
             secondAdvertiseTasks.removeValue(forKey: oldKey)?.cancel()
             _ = try? await client.request("leave_webxdc_realtime", [chatKey.accountId, oldId], as: CoreNull.self)
-            guard activeChatIds.contains(chatKey) else { return }
+            guard activeChatIds.contains(chatKey) else { return false }
         }
 
         let msgKey = WebxdcStore.Key(accountId: chatKey.accountId, messageId: messageId)
@@ -954,16 +991,20 @@ import Observation
 
         let currentTime = now()
         if !force, let last = advertisedAtByMessage[msgKey], currentTime.timeIntervalSince(last) < 60 {
-            return
+            return true
         }
 
         do {
             _ = try await client.request(
                 "send_webxdc_realtime_advertisement", [chatKey.accountId, messageId], as: CoreNull.self)
-            guard activeChatIds.contains(chatKey), anchorMsgIdByChat[chatKey] == messageId else { return }
+            guard activeChatIds.contains(chatKey), anchorMsgIdByChat[chatKey] == messageId else { return false }
             advertisedAtByMessage[msgKey] = now()
         } catch {
-            return
+            if anchorMsgIdByChat[chatKey] == messageId {
+                anchorMsgIdByChat.removeValue(forKey: chatKey)
+                bindingsByMessage.removeValue(forKey: msgKey)
+            }
+            return false
         }
 
         // Core's `get_node_addr` can read `home_relay == None` right after Iroh boots; send one follow-up
@@ -988,6 +1029,7 @@ import Observation
                 // Keep the previous timestamp so a later sync can retry.
             }
         }
+        return true
     }
 
     private func enqueue(chatKey: ChatKey, _ op: @escaping @MainActor () async -> Void) {
@@ -1125,7 +1167,11 @@ import Observation
             if !binding.isBot {
                 enqueueOnline(chatKey: binding.chatKey, anchorId: messageId, isActive: true)
                 if let local = localActivityByChat[binding.chatKey] {
-                    enqueueSend(chatKey: binding.chatKey, anchorId: messageId, kind: local.kind, ttlMs: local.ttlMs)
+                    if currentTime < local.expiresAt {
+                        enqueueSend(chatKey: binding.chatKey, anchorId: messageId, kind: local.kind, ttlMs: local.ttlMs)
+                    } else {
+                        localActivityByChat.removeValue(forKey: binding.chatKey)
+                    }
                 }
             }
             return
