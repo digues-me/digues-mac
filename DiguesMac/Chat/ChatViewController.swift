@@ -70,6 +70,7 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
     init(session: CoreSession, accountId: Int, chatId: Int, item: ChatListItem?, messageId: Int?) {
         WebxdcStore.shared.attach(client: session.client, events: session.macEvents)
         AskStore.shared.attach(client: session.client, events: session.macEvents)
+        SecretStore.shared.attach(client: session.client, events: session.macEvents)
         BotConfigStore.shared.attach(client: session.client, events: session.macEvents)
         self.session = session
         activity = MacNavigationEvents.current(session)?.activity ?? ChatActivity()

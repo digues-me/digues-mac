@@ -17,6 +17,7 @@ final class ProfileScreens {
         WebxdcNativeStore.shared.forget(accountId: accountId)
         PollStore.shared.forget(accountId: accountId)
         AskStore.shared.forget(accountId: accountId)
+        SecretStore.shared.forget(accountId: accountId)
         BotConfigStore.shared.forget(accountId: accountId)
         PresenceStore.shared.forget(accountId: accountId)
         BotAvatarStore.shared.forget(accountId: accountId)

@@ -145,6 +145,7 @@ final class AppModel {
             WebxdcStore.shared.attach(client: session.client, events: events)
             PollStore.shared.attach(client: session.client, events: events)
             AskStore.shared.attach(client: session.client, events: events)
+            SecretStore.shared.attach(client: session.client, events: events)
             BotConfigStore.shared.attach(client: session.client, events: events)
             PresenceStore.shared.attach(client: session.client, events: events)
             ViewOnceReaper.shared.attach(session.client)

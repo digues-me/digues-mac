@@ -56,6 +56,7 @@ enum WebxdcNativeType: Sendable, Equatable, Hashable {
     case presenceV1
     case botAvatarV1
     case botConfigV1
+    case secretV1
 
     enum TrustRule: Sendable, Equatable {
         /// Incoming message in a 1:1 chat with a bot (`isBot == true`).
@@ -66,7 +67,7 @@ enum WebxdcNativeType: Sendable, Equatable, Hashable {
 
     nonisolated var trustRule: TrustRule {
         switch self {
-        case .askV1, .botAvatarV1, .botConfigV1: .singleAuthorityBot
+        case .askV1, .botAvatarV1, .botConfigV1, .secretV1: .singleAuthorityBot
         case .presenceV1: .presenceChannel
         }
     }
@@ -75,7 +76,7 @@ enum WebxdcNativeType: Sendable, Equatable, Hashable {
     nonisolated var isSilent: Bool {
         switch self {
         case .presenceV1, .botAvatarV1, .botConfigV1: true
-        case .askV1: false
+        case .askV1, .secretV1: false
         }
     }
 
@@ -86,6 +87,7 @@ enum WebxdcNativeType: Sendable, Equatable, Hashable {
         case ("presence", 1): return .presenceV1
         case ("bot-avatar", 1): return .botAvatarV1
         case ("bot-config", 1): return .botConfigV1
+        case ("secret", 1): return .secretV1
         default: return nil
         }
     }
@@ -438,7 +440,7 @@ enum WebxdcOpenDestination: Sendable, Equatable {
                     accountId: accountId, messageId: target.id, file: target.file)
                 {
                     if nativeType.isSilent { return .ignore }
-                    if nativeType == .askV1 { return .scrollToMessage(target.id) }
+                    if nativeType == .askV1 || nativeType == .secretV1 { return .scrollToMessage(target.id) }
                 }
             } else if target.isSilentNativeWebxdcCandidate {
                 return .ignore

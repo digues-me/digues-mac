@@ -191,7 +191,7 @@ final class ChatStore {
     }
     private var historyItemsRevision = 0
     @ObservationIgnored private var cachedHistoryItems:
-        (revision: Int, nativeRevision: Int, askRevision: Int, items: [HistoryItem])?
+        (revision: Int, nativeRevision: Int, askRevision: Int, secretRevision: Int, items: [HistoryItem])?
     @ObservationIgnored private var batchReloadDepth = 0
     @ObservationIgnored private var deferredBatchReload = false
 
@@ -199,13 +199,14 @@ final class ChatStore {
         let revision = historyItemsRevision
         let nativeRevision = WebxdcNativeStore.shared.revision
         let askRevision = AskStore.shared.revision
+        let secretRevision = SecretStore.shared.revision
         if let cached = cachedHistoryItems, cached.revision == revision, cached.nativeRevision == nativeRevision,
-            cached.askRevision == askRevision
+            cached.askRevision == askRevision, cached.secretRevision == secretRevision
         {
             return cached.items
         }
         let items = buildHistoryItems()
-        cachedHistoryItems = (revision, nativeRevision, askRevision, items)
+        cachedHistoryItems = (revision, nativeRevision, askRevision, secretRevision, items)
         return items
     }
 

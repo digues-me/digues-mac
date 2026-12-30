@@ -6,6 +6,7 @@ struct WebxdcBubble: Equatable {
     enum NativeCard: Equatable {
         case ask(AskReducedState)
         case botConfig(BotConfigReducedState)
+        case secret(SecretReducedState)
         case silent(WebxdcNativeType)
     }
 
@@ -22,6 +23,7 @@ struct WebxdcBubble: Equatable {
     let nativeCard: NativeCard?
     let askDraft: AskDraft?
     let askError: String?
+    let secretError: String?
     let askExpandedDetails: Set<String>
     let askResolvedExpanded: Bool
     let canSend: Bool
@@ -70,15 +72,31 @@ struct WebxdcBubble: Equatable {
                     nativeCard = .ask(reduced)
                     askDraft = askStore.draft(accountId: accountId, messageId: messageId, seq: snapshot.seq)
                     askError = askStore.errorMessage(accountId: accountId, messageId: messageId)
+                    secretError = nil
                     askExpandedDetails = askStore.expandedDetailKeys(accountId: accountId, messageId: messageId)
                     askResolvedExpanded = askStore.isResolvedCardExpanded(accountId: accountId, messageId: messageId)
                 } else {
                     nativeCard = nil
                     askDraft = nil
                     askError = nil
+                    secretError = nil
                     askExpandedDetails = []
                     askResolvedExpanded = false
                 }
+            case .secretV1:
+                if let reduced = SecretStore.shared.state(accountId: accountId, messageId: messageId),
+                    reduced.snapshot != nil
+                {
+                    nativeCard = .secret(reduced)
+                    secretError = SecretStore.shared.errorMessage(accountId: accountId, messageId: messageId)
+                } else {
+                    nativeCard = nil
+                    secretError = nil
+                }
+                askDraft = nil
+                askError = nil
+                askExpandedDetails = []
+                askResolvedExpanded = false
             case .botConfigV1:
                 if let reduced = BotConfigStore.shared.state(accountId: accountId, messageId: messageId),
                     reduced.snapshot != nil
@@ -89,12 +107,14 @@ struct WebxdcBubble: Equatable {
                 }
                 askDraft = nil
                 askError = nil
+                secretError = nil
                 askExpandedDetails = []
                 askResolvedExpanded = false
             case .presenceV1, .botAvatarV1:
                 nativeCard = .silent(type)
                 askDraft = nil
                 askError = nil
+                secretError = nil
                 askExpandedDetails = []
                 askResolvedExpanded = false
             }
@@ -102,6 +122,7 @@ struct WebxdcBubble: Equatable {
             nativeCard = nil
             askDraft = nil
             askError = nil
+            secretError = nil
             askExpandedDetails = []
             askResolvedExpanded = false
         }
@@ -141,6 +162,22 @@ extension ChatRowLayout {
         {
             askCard = measured
             askStatusText = measured.statusText
+            return measured.rect
+        }
+        if let app, case .secret(let state) = app.nativeCard,
+            let measured = SecretCardView.measure(
+                accountId: app.key.accountId,
+                messageId: app.key.messageId,
+                state: state,
+                errorText: app.secretError,
+                canSend: app.canSend,
+                isOutgoing: isOutgoing,
+                at: origin,
+                maxWidth: width,
+                style: style
+            )
+        {
+            secretCard = measured
             return measured.rect
         }
         if ready, case .botConfig(let reduced) = app?.nativeCard, let snapshot = reduced.snapshot,
@@ -198,6 +235,8 @@ extension ChatRowLayout {
             summaryText = String(localized: "Animated avatar")
         } else if app?.nativeType == .botConfigV1 {
             summaryText = String(localized: "Settings")
+        } else if app?.nativeType == .secretV1 {
+            summaryText = String(localized: "Secret request")
         } else {
             summaryText = app?.info?.summary.flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "App")
         }

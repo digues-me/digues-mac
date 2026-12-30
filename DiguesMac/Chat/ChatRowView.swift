@@ -10,6 +10,7 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
     weak var locations: ChatLocations?
     private var locationCard: ChatLocationCard?
     private var askCard: AskCardView?
+    private var secretCard: SecretCardView?
     private var botConfigCard: BotConfigCardView?
     var onEscapeFocus: (() -> Void)?
     weak var player: ChatVoicePlayer?
@@ -102,6 +103,8 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
                             case .botConfigV1:
                                 await BotConfigStore.shared.load(
                                     accountId: key.accountId, chatId: nativeLoad.chatId, messageId: key.messageId)
+                            case .secretV1:
+                                await SecretStore.shared.load(accountId: key.accountId, messageId: key.messageId)
                             default:
                                 break
                             }
@@ -170,6 +173,19 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
             askCard?.teardown()
             askCard?.removeFromSuperview()
             askCard = nil
+        }
+        if let secretLayout = row.secretCard {
+            let card = secretCard ?? SecretCardView()
+            if secretCard == nil {
+                secretCard = card
+                addSubview(card)
+            }
+            card.onEscapeFocus = onEscapeFocus
+            card.configure(secretLayout)
+        } else {
+            secretCard?.teardown()
+            secretCard?.removeFromSuperview()
+            secretCard = nil
         }
         if let style = row.botConfigCard, let message = row.entry.message {
             let card = botConfigCard ?? BotConfigCardView()
@@ -435,6 +451,7 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
         }
         var children: [Any] = controls
         if let askCard { children.append(askCard) }
+        if let secretCard { children.append(secretCard) }
         setAccessibilityRole(children.isEmpty ? .staticText : .group)
         var content = !row.mediaTiles.isEmpty || row.voiceRect != nil ? mediaLabel(for: message) + ", " + summary : summary
         if row.failedMarker != nil { content += ", " + MessageDeliveryStatus.failed.label }
@@ -464,6 +481,10 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
         if let row, let rect = row.askCard?.rect {
             let origin = row.origin(in: bounds.width)
             askCard?.frame = rect.offsetBy(dx: origin.x, dy: origin.y)
+        }
+        if let row, let rect = row.secretCard?.rect {
+            let origin = row.origin(in: bounds.width)
+            secretCard?.frame = rect.offsetBy(dx: origin.x, dy: origin.y)
         }
         if let row, let rect = row.botConfigCard?.rect {
             let origin = row.origin(in: bounds.width)
@@ -880,6 +901,7 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
         let point = gesture.location(in: self)
         guard !selectionMode, !handledSelectionClick, let row, let message = row.entry.message, message.id > 0,
             askCard?.frame.contains(point) != true,
+            secretCard?.frame.contains(point) != true,
             bodyBoundary(at: point, clamped: false) == nil,
             CGRect(origin: row.origin(in: bounds.width), size: row.size).contains(point), action(at: point) == nil
         else { return }
@@ -1118,6 +1140,7 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
         pictureTask?.cancel()
         inlineTask?.cancel()
         askCard?.teardown()
+        secretCard?.teardown()
         for movie in movies.values { movie.stop() }
     }
 

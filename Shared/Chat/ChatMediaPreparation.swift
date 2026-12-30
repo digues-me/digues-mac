@@ -86,6 +86,9 @@ extension ChatStore {
                                 && BotAvatarStore.shared.avatar(accountId: accountId, chatId: message.chatId) == nil)
                             || (resolution == .supported(.botConfigV1)
                                 && BotConfigStore.shared.state(accountId: accountId, messageId: message.id) == nil)
+                            || (resolution == .supported(.secretV1)
+                                && SecretStore.shared.state(accountId: accountId, messageId: message.id)?.snapshot
+                                    == nil)
                         if needsNativeLoad {
                             group.addTask {
                                 let nativeType = await WebxdcNativeStore.shared.load(
@@ -105,6 +108,9 @@ extension ChatStore {
                                     await BotConfigStore.shared.load(
                                         accountId: accountId, chatId: message.chatId, messageId: message.id,
                                         client: client)
+                                } else if nativeType == .secretV1 {
+                                    await SecretStore.shared.load(
+                                        accountId: accountId, messageId: message.id, client: client)
                                 }
                             }
                             running += 1

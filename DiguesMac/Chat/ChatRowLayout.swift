@@ -589,6 +589,7 @@ struct ChatRowLayout {
     var mediaTiles: [MediaTile] = []
     var locationCard: ChatLocationCard.Style?
     var askCard: AskCardLayout?
+    var secretCard: SecretCardLayout?
     var askStatusText: String?
     var botConfigCard: BotConfigCardView.Style?
     /// Native archive info to warm when a downloaded Webxdc row appears.
