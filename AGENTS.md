@@ -173,6 +173,33 @@ python3 scripts/check-strings.py
 - **Release notes:** write them in English, short, informal and human-sounding (no AI filler, no intro sentence, no
   marketing tone, no bold labels, no emojis, no trailing periods, straight ASCII quotes and apostrophes). One brief
   bullet per change.
+- **Signing & notarization setup (1Password `Agents`):** `Secrets.xcconfig` and `build/asc/` are not kept in the
+  checkout. To publish a release from `mac-studio` without dirtying the main checkout:
+  1. Bump `MARKETING_VERSION` in `Digues.xcodeproj/project.pbxproj` (Debug + Release), commit and `git push origin main`.
+  2. Create a clean detached worktree (e.g. `/Volumes/development/worktrees/digues-mac-release`), copy
+     `/Volumes/development/projects/digues/Secrets.xcconfig` into it, and symlink
+     `/Volumes/development/projects/digues-mac/build/dd-mac` to `$ROOT/build/dd-mac` (so Sparkle's `generate_appcast` is
+     available).
+  3. Populate `$ROOT/build/asc` (mode `700`) via `/opt/homebrew/bin/op` (`OP_SERVICE_ACCOUNT_TOKEN` is already set in
+     the environment; never read `~/.config/op` directly and never print secret contents):
+     - `devid.key`: `op read --force -o "$ASC/devid.key" "op://Agents/zl6tdfp2z43kiirafrnucqsyky/k7vtcdlisz6kxqsmhistygjeja"`
+     - `developerID_application.cer` (binary DER — must use `--force -o`): `op read --force -o "$ASC/developerID_application.cer" "op://Agents/glfygnrbv3ree4hzus5gmgs3mq/rblnrea67rgfkzlrtbbqiwcrja"`
+     - `AuthKey_2DXPXPJP49.p8`: `op read --force -o "$ASC/AuthKey_2DXPXPJP49.p8" "op://Agents/25brna7bmjianyti6vacvtdvem/jbvjrrdfqpfwrcqk4bjerlcv3e"`
+     - `issuer`: extract the UUID from `op item get 25brna7bmjianyti6vacvtdvem --vault Agents --format json`.
+  4. Convert DER to PEM (`openssl x509 -inform DER`), bundle a `.p12` (`openssl pkcs12 -export -legacy`), import into
+     `$ASC/digues-sign.keychain-db`, run `security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KEYCHAIN"`,
+     and verify `security find-identity -v -p codesigning "$KEYCHAIN"` shows `Developer ID Application: Marc Guell Segarra (6626TRP9F2)`.
+  5. Run `cd "$ROOT" && scripts/mac-release.sh /tmp/digues-mac-<version>-notes.md`, then remove the temporary worktree
+     and notes file.
+- **Installing on Marc's MacBook Pro M1 (`mbp-m1`):** `mbp-m1` is a linked T3 Code environment (`t3_environment_links`,
+  label `mbp-m1`). Delegate a task with `target.environmentId` set to `mbp-m1` to either:
+  - Download and install the notarized `.dmg` from the published GitHub release (`gh release download <tag> -R digues-me/digues-mac -p '*.dmg'`),
+    or for an unreleased commit build Release in `~/development/digues-mac` (`-derivedDataPath build/dd-mac-release`,
+    without `BuildCache.xcconfig`).
+  - Quit any running `Digues` (`pkill -x Digues || true`), back up `/Applications/Digues.app` to
+    `/tmp/Digues-prev-<timestamp>.app`, copy the new `Digues.app` into `/Applications/Digues.app`, verify
+    `codesign --verify --deep --strict /Applications/Digues.app`, and launch in the background with
+    `open -g /Applications/Digues.app`.
 
 ## Code style
 
