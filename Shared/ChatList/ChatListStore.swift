@@ -73,6 +73,8 @@ final class ChatListStore {
     private var edits = 0
     /// Chats a running archive or delete is taking out; loads leave them out until core is done with all of them.
     private var leaving: Set<Int> = []
+    /// In-flight pin/unpin counts per chat id so a racing reload does not undo the optimistic pinned order.
+    private var pendingPins: [Int: Int] = [:]
     /// Cached enriched summaries (places, stickers, and media thumbnails) keyed by `lastMessageId` for this profile.
     private struct CachedSummary {
         let coreSummary: String
@@ -93,7 +95,7 @@ final class ChatListStore {
         didSet { UserDefaults.standard.set(archiveHidden, forKey: Self.archiveHiddenKey(accountId)) }
     }
 
-    /// Pinned chat ids in the order the user dragged them, top first; empty follows core (newest first).
+    /// Pinned chat ids in fixed display order, top first; seeded from core on first load and persisted per profile.
     private var pinnedOrder: [Int] {
         didSet { UserDefaults.standard.set(pinnedOrder, forKey: Self.pinnedOrderKey(accountId)) }
     }
@@ -231,9 +233,15 @@ final class ChatListStore {
             var archivedPreviews: [Int: ChatListMediaPreview] = [:]
             var top: [ChatListItem] = []
             var chats: [Row] = []
+            var retained = Set(pendingPins.keys)
             for id in entries {
                 switch items[id]?.entry {
-                case .chat(let item): if !leaving.contains(item.id) { chats.append(.chat(item)) }
+                case .chat(let item):
+                    if leaving.contains(item.id) {
+                        retained.insert(item.id)
+                    } else {
+                        chats.append(.chat(item))
+                    }
                 case .archiveLink(let unread):
                     let loadedArchive = try await archivedItems(cached: cached)
                     archivedEntries = loadedArchive.entries
@@ -241,7 +249,8 @@ final class ChatListStore {
                     archivedPreviews = loadedArchive.previews
                     top = Array(allArchived.prefix(4))
                     archiveRow = .archive(unread: unread, names: top.map(\.name))
-                case .error, nil: break
+                case .error, nil:
+                    retained.insert(id)
                 }
             }
             // Mid-batch core's archive row names only some of the chats: keep the local one until the batch settles.
@@ -255,9 +264,18 @@ final class ChatListStore {
             let enriched = await enrichSummaries(in: chats, messageTypes: items.compactMapValues(\.lastMessageType))
             chats = enriched.rows
             // Core appends the archive link; it goes on top of the list.
-            let newRows = Self.ordering((archiveRow.map { [$0] } ?? []) + chats, pinnedBy: pinnedOrder)
+            let reconciledOrder: [Int]? =
+                archived
+                ? nil
+                : Self.reconciledPinnedOrder(
+                    pinnedOrder,
+                    pinned: chats.compactMap { $0.chat?.isPinned == true ? $0.chat?.id : nil },
+                    retaining: retained)
+            let newRows = Self.ordering(
+                (archiveRow.map { [$0] } ?? []) + chats, pinnedBy: reconciledOrder ?? pinnedOrder)
             guard edit == edits else { return }
             committed = true
+            if let reconciledOrder, reconciledOrder != pinnedOrder { pinnedOrder = reconciledOrder }
             itemCache = items.merging(archivedEntries) { active, _ in active }
             let liveMessageIds = Set(
                 chats.compactMap { $0.chat?.lastMessageId } + allArchived.compactMap(\.lastMessageId))
@@ -621,7 +639,7 @@ final class ChatListStore {
         }
     }
 
-    /// `rows` with the chat pinned or unpinned and moved where core lists it: pinned first, each group newest first.
+    /// `rows` with the chat pinned or unpinned in core's default position; `setPinned` applies `pinnedOrder` afterward.
     nonisolated static func pinning(_ chatId: Int, _ pinned: Bool, in rows: [Row]) -> [Row]? {
         guard let chat = rows.lazy.compactMap(\.chat).first(where: { $0.id == chatId }),
             let changed = patched(chat, ["isPinned": pinned])
@@ -638,6 +656,25 @@ final class ChatListStore {
         return newRows
     }
 
+    /// Current pinned ids (core order) reconciled with the saved order: unknown ones go on top, stale ones are dropped
+    /// unless listed in `preserved` (e.g. a failed read or in-flight edit whose pin state is not yet settled).
+    nonisolated static func reconciledPinnedOrder(
+        _ saved: [Int], pinned current: [Int], retaining preserved: Set<Int> = []
+    ) -> [Int] {
+        let keep = Set(current).union(preserved)
+        let known = Set(saved)
+        return current.filter { !known.contains($0) && !preserved.contains($0) } + saved.filter { keep.contains($0) }
+    }
+
+    /// Applies a reordered subset (e.g. a folder's pinned chats) into the global order, keeping other pinned chats in place.
+    nonisolated static func merging(_ subset: [Int], into order: [Int]) -> [Int] {
+        let known = Set(order)
+        let full = subset.filter { !known.contains($0) } + order
+        let moved = Set(subset)
+        var next = subset.makeIterator()
+        return full.map { moved.contains($0) ? next.next() ?? $0 : $0 }
+    }
+
     /// `rows` with the pinned chats in `order`; pinned chats it doesn't list go first, in core order.
     nonisolated static func ordering(_ rows: [Row], pinnedBy order: [Int]) -> [Row] {
         guard !order.isEmpty else { return rows }
@@ -650,10 +687,11 @@ final class ChatListStore {
         return rows.map { $0.chat?.isPinned == true ? pinned.next() ?? $0 : $0 }
     }
 
-    /// Keeps the pinned chats in the order the user dropped them.
+    /// Keeps the pinned chats in the order the user dropped them; a folder subset only swaps its own slots.
     func reorderPinned(_ chatIds: [Int]) {
-        pinnedOrder = chatIds
-        show(Self.ordering(rows, pinnedBy: chatIds))
+        guard !archived else { return }
+        pinnedOrder = Self.merging(chatIds, into: pinnedOrder)
+        show(Self.ordering(rows, pinnedBy: pinnedOrder))
         reload()  // show drops a load already running; this one brings in what it would have
     }
 
@@ -670,10 +708,15 @@ final class ChatListStore {
     // MARK: Actions (core JSON-RPC; chatmail-swift has no typed wrappers for these yet)
 
     func setPinned(_ chat: ChatListItem, _ pinned: Bool) {
-        pinnedOrder.removeAll { $0 == chat.id }
-        if pinned, !pinnedOrder.isEmpty { pinnedOrder.insert(chat.id, at: 0) }
+        if !archived {
+            let currentPinned = rows.compactMap { $0.chat?.isPinned == true ? $0.chat?.id : nil }
+            var next = Self.reconciledPinnedOrder(pinnedOrder, pinned: currentPinned)
+            next.removeAll { $0 == chat.id }
+            if pinned { next.insert(chat.id, at: 0) }
+            pinnedOrder = next
+        }
         show(Self.pinning(chat.id, pinned, in: rows).map { Self.ordering($0, pinnedBy: pinnedOrder) })
-        run("set_chat_visibility", [[accountId, chat.id, pinned ? "Pinned" : "Normal"]])
+        run("set_chat_visibility", [[accountId, chat.id, pinned ? "Pinned" : "Normal"]], pinning: archived ? nil : chat.id)
     }
 
     func setArchived(_ chatId: Int, _ archive: Bool) { setArchived([chatId], archive) }
@@ -767,8 +810,11 @@ final class ChatListStore {
     }
 
     /// One task makes the calls in order, then reloads once. The reload brings back whatever core kept of `removing`.
-    private func run(_ method: String, _ calls: [[any Encodable & Sendable]], removing: [Int] = []) {
+    private func run(
+        _ method: String, _ calls: [[any Encodable & Sendable]], removing: [Int] = [], pinning: Int? = nil
+    ) {
         leaving.formUnion(removing)
+        if let pinning { pendingPins[pinning, default: 0] += 1 }
         let client = client
         Task {
             var failure: (any Error)?
@@ -782,6 +828,11 @@ final class ChatListStore {
             if !removing.isEmpty {
                 leaving.subtract(removing)
                 edits += 1  // a load that read core mid-batch is stale
+            }
+            if let pinning {
+                let remaining = (pendingPins[pinning] ?? 1) - 1
+                if remaining > 0 { pendingPins[pinning] = remaining } else { pendingPins.removeValue(forKey: pinning) }
+                edits += 1  // a load that read core before set_chat_visibility landed is stale
             }
             if let failure { self.error = failure.localizedDescription }
             reload()

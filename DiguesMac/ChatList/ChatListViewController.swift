@@ -371,7 +371,10 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
         tableView.intercellSpacing = .zero
         tableView.backgroundColor = .clear
         tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
-        tableView.registerForDraggedTypes([.fileURL, .png, .tiff])
+        tableView.registerForDraggedTypes([.fileURL, .png, .tiff, Self.pinnedChatDragType])
+        tableView.setDraggingSourceOperationMask(.move, forLocal: true)
+        tableView.setDraggingSourceOperationMask([], forLocal: false)
+        tableView.draggingDestinationFeedbackStyle = .gap
         tableView.dataSource = self
         tableView.delegate = self
         tableView.target = self
@@ -1392,10 +1395,47 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
         return item
     }
 
+    static let pinnedChatDragType = NSPasteboard.PasteboardType("dev.ondori.digues.pinned-chat")
+
+    private var pinnedRowRange: Range<Int>? {
+        guard mode == .main, !store.archived else { return nil }
+        guard let first = rows.firstIndex(where: { $0.chat?.isPinned == true }),
+            let last = rows.lastIndex(where: { $0.chat?.isPinned == true })
+        else { return nil }
+        return first..<(last + 1)
+    }
+
+    private func draggedPinnedChatId(from info: any NSDraggingInfo) -> Int? {
+        guard (info.draggingSource as? NSTableView) === tableView,
+            let raw = info.draggingPasteboard.string(forType: Self.pinnedChatDragType)
+        else { return nil }
+        let parts = raw.split(separator: ":", maxSplits: 1)
+        guard parts.count == 2, Int(parts[0]) == store.accountId, let chatId = Int(parts[1]) else { return nil }
+        return chatId
+    }
+
+    func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
+        guard mode == .main, !store.archived, rows.indices.contains(row),
+            let chat = rows[row].chat, chat.isPinned,
+            let range = pinnedRowRange, range.count > 1
+        else { return nil }
+        let item = NSPasteboardItem()
+        item.setString("\(store.accountId):\(chat.id)", forType: Self.pinnedChatDragType)
+        return item
+    }
+
     func tableView(
         _ tableView: NSTableView, validateDrop info: any NSDraggingInfo, proposedRow row: Int,
         proposedDropOperation operation: NSTableView.DropOperation
     ) -> NSDragOperation {
+        if info.draggingPasteboard.string(forType: Self.pinnedChatDragType) != nil {
+            guard draggedPinnedChatId(from: info) != nil, let range = pinnedRowRange, range.count > 1 else {
+                return []
+            }
+            let clamped = min(max(row, range.lowerBound), range.upperBound)
+            tableView.setDropRow(clamped, dropOperation: .above)
+            return .move
+        }
         let target = tableView.row(at: tableView.convert(info.draggingLocation, from: nil))
         guard onDropFiles != nil, dropTarget(at: target) != nil,
             info.draggingPasteboard.availableType(from: [.fileURL, .png, .tiff]) != nil
@@ -1408,7 +1448,25 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
         _ tableView: NSTableView, acceptDrop info: any NSDraggingInfo, row: Int,
         dropOperation operation: NSTableView.DropOperation
     ) -> Bool {
-        operation == .on && acceptFiles(from: info.draggingPasteboard, at: row)
+        if info.draggingPasteboard.string(forType: Self.pinnedChatDragType) != nil {
+            guard operation == .above, let chatId = draggedPinnedChatId(from: info) else { return false }
+            return acceptPinnedDrop(chatId: chatId, at: row)
+        }
+        return operation == .on && acceptFiles(from: info.draggingPasteboard, at: row)
+    }
+
+    func acceptPinnedDrop(chatId: Int, at row: Int) -> Bool {
+        guard let range = pinnedRowRange, range.count > 1 else { return false }
+        var pinnedIds = rows[range].compactMap { $0.chat?.id }
+        guard let sourceOffset = pinnedIds.firstIndex(of: chatId) else { return false }
+        let clamped = min(max(row, range.lowerBound), range.upperBound)
+        var destinationOffset = clamped - range.lowerBound
+        if sourceOffset < destinationOffset { destinationOffset -= 1 }
+        guard destinationOffset != sourceOffset else { return true }
+        pinnedIds.remove(at: sourceOffset)
+        pinnedIds.insert(chatId, at: destinationOffset)
+        store.reorderPinned(pinnedIds)
+        return true
     }
 
     func acceptFiles(from pasteboard: NSPasteboard, at row: Int) -> Bool {

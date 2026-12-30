@@ -318,4 +318,214 @@ struct ChatListInteractionTests {
             #expect(cell.accessibilityLabel()?.contains("Earlier") == true)
         }
     }
+
+    @Test func reconciledPinnedOrderAndMergingBehavior() {
+        // Seeding from empty follows core order.
+        #expect(ChatListStore.reconciledPinnedOrder([], pinned: [10, 20]) == [10, 20])
+        // Unknown pinned ids (e.g. pinned on another device) go on top; stale ids are dropped.
+        #expect(ChatListStore.reconciledPinnedOrder([20, 99, 10], pinned: [30, 10, 20]) == [30, 20, 10])
+        // Known order stays stable even when core order flips.
+        #expect(ChatListStore.reconciledPinnedOrder([10, 20], pinned: [20, 10]) == [10, 20])
+        // Failed reads / leaving / in-flight pins keep their slot; in-flight unpins aren't re-added on top.
+        #expect(ChatListStore.reconciledPinnedOrder([10, 20, 30], pinned: [10, 30], retaining: [20]) == [10, 20, 30])
+        #expect(ChatListStore.reconciledPinnedOrder([10, 30], pinned: [20, 10, 30], retaining: [20]) == [10, 30])
+
+        // Reordering a folder subset only swaps those slots in the global order.
+        #expect(ChatListStore.merging([30, 10], into: [10, 20, 30, 40]) == [30, 20, 10, 40])
+        // Full list replaces the global order.
+        #expect(ChatListStore.merging([30, 10, 20], into: [10, 20, 30]) == [30, 10, 20])
+        // Missing ids in subset go first.
+        #expect(ChatListStore.merging([50, 20], into: [10, 20]) == [50, 10, 20])
+    }
+
+    @Test func folderFilteringPreservesPinnedOrderAndSortsUnpinnedByRecency() throws {
+        func makeItem(_ id: Int, pinned: Bool, updated: Int, archived: Bool = false) throws -> ChatListItem {
+            let json = """
+                {"id":\(id),"name":"Chat \(id)","color":"#5A8DEE","chatType":"Group","summaryText1":"",\
+                "summaryText2":"Hi","summaryStatus":13,"freshMessageCounter":0,"lastUpdated":\(updated),"isGroup":true,\
+                "isDeviceTalk":false,"isSelfTalk":false,"isArchived":\(archived),"isPinned":\(pinned),\
+                "isMuted":false,"isContactRequest":false}
+                """
+            return try JSONDecoder().decode(ChatListItem.self, from: Data(json.utf8))
+        }
+        let dir = FileManager.default.temporaryDirectory.appending(path: "DiguesPinnedFolder-\(UUID().uuidString)")
+        let suite = "DiguesPinnedFolder-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let folders = ChatFolderStore(accountId: 91, defaults: defaults, localDirectory: dir, cloudDirectoryProvider: { nil })
+        let folder = ChatFolder(title: "Groups", includeCategories: [.groups])
+        folders.create(folder)
+
+        // Rows arrive already ordered by pinnedOrder: chat 1 (older) before chat 2 (newer).
+        let rows: [ChatListStore.Row] = [
+            .chat(try makeItem(1, pinned: true, updated: 100)),
+            .chat(try makeItem(2, pinned: true, updated: 500)),
+            .chat(try makeItem(3, pinned: false, updated: 200)),
+        ]
+        let archived = [try makeItem(4, pinned: false, updated: 400, archived: true)]
+        let filtered = folders.filteredRows(from: rows, archivedChats: archived, for: .folder(folder.id))
+        #expect(filtered.compactMap { $0.chat?.id } == [1, 2, 4, 3])
+    }
+
+    @Test func pinnedChatsKeepPositionOnNewMessagesAndArchivedStorePreservesOrder() async throws {
+        try await withAccount { session, account, _ in
+            defer { ChatListStore.forget(accountId: account, in: .standard) }
+            ChatListStore.forget(accountId: account, in: .standard)
+            let client = session.client
+            let first = try await client.request("create_group_chat", [account, "First", true], as: Int.self)
+            let second = try await client.request("create_group_chat", [account, "Second", true], as: Int.self)
+            _ = try await client.miscSendTextMessage(accountId: account, chatId: second, text: "Older")
+            _ = try await client.miscSendTextMessage(accountId: account, chatId: first, text: "Newer")
+            _ = try await client.request("set_chat_visibility", [account, first, "Pinned"], as: CoreNull.self)
+            _ = try await client.request("set_chat_visibility", [account, second, "Pinned"], as: CoreNull.self)
+
+            let store = ChatListStore(client: client, accountId: account)
+            await store.load()
+            let initialPinned = store.rows.compactMap { $0.chat?.isPinned == true ? $0.chat?.id : nil }
+            #expect(initialPinned.count == 2)
+
+            // Send a newer message to the bottom pinned chat and reload: core flips, but store order stays fixed.
+            let lower = try #require(initialPinned.last)
+            _ = try await client.miscSendTextMessage(accountId: account, chatId: lower, text: "Bump")
+            let rawCoreEntries = try await client.getChatlistEntries(accountId: account, listFlags: nil)
+            let rawCorePinned = rawCoreEntries.filter { initialPinned.contains($0) }
+            #expect(rawCorePinned != initialPinned)
+            await store.load()
+            let afterBump = store.rows.compactMap { $0.chat?.isPinned == true ? $0.chat?.id : nil }
+            #expect(afterBump == initialPinned)
+
+            // Pinning a third chat puts it at index 0; reordering a folder subset leaves the untouched slot in place.
+            let third = try await client.request("create_group_chat", [account, "Third", true], as: Int.self)
+            _ = try await client.miscSendTextMessage(accountId: account, chatId: third, text: "Third")
+            await store.load()
+            let thirdItem = try #require(store.rows.compactMap(\.chat).first { $0.id == third })
+            store.setPinned(thirdItem, true)
+            let afterThirdPin = store.rows.compactMap { $0.chat?.isPinned == true ? $0.chat?.id : nil }
+            #expect(afterThirdPin == [third] + initialPinned)
+            store.reorderPinned([initialPinned[1], third])
+            let afterSubsetReorder = store.rows.compactMap { $0.chat?.isPinned == true ? $0.chat?.id : nil }
+            #expect(afterSubsetReorder == [initialPinned[1], initialPinned[0], third])
+
+            // Loading the archived store for the same account must not clear the saved pinned order.
+            let archivedStore = ChatListStore(client: client, accountId: account, archived: true)
+            await archivedStore.load()
+            let saved = UserDefaults.standard.array(forKey: ChatListStore.pinnedOrderKey(account)) as? [Int]
+            #expect(saved == [initialPinned[1], initialPinned[0], third])
+        }
+    }
+
+    @MainActor
+    private final class StubDraggingInfo: NSObject, @MainActor NSDraggingInfo {
+        let draggingPasteboard: NSPasteboard
+        let draggingSource: Any?
+        let draggingLocation: NSPoint
+        let draggingDestinationWindow: NSWindow?
+        var draggingSourceOperationMask: NSDragOperation = .every
+        var draggingFormation: NSDraggingFormation = .default
+        var animatesToDestination = false
+        var numberOfValidItemsForDrop = 1
+        var springLoadingHighlight: NSSpringLoadingHighlight = .none
+
+        init(pasteboard: NSPasteboard, source: Any?, location: NSPoint = .zero, window: NSWindow? = nil) {
+            self.draggingPasteboard = pasteboard
+            self.draggingSource = source
+            self.draggingLocation = location
+            self.draggingDestinationWindow = window
+        }
+
+        var draggedImageLocation: NSPoint { .zero }
+        var draggedImage: NSImage? { nil }
+        var draggingSequenceNumber: Int { 0 }
+        func slideDraggedImage(to screenPoint: NSPoint) {}
+        func resetSpringLoading() {}
+        func enumerateDraggingItems(
+            options enumOpts: NSDraggingItemEnumerationOptions, for view: NSView?, classes classArray: [AnyClass],
+            searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+            using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
+        ) {}
+    }
+
+    @Test func macDragToReorderPinnedChatsReordersAndGuardsNonPinnedRows() async throws {
+        try await withAccount { session, account, defaults in
+            defer { ChatListStore.forget(accountId: account, in: .standard) }
+            ChatListStore.forget(accountId: account, in: .standard)
+            let client = session.client
+            let archived = try await client.request("create_group_chat", [account, "Archived", true], as: Int.self)
+            _ = try await client.request("set_chat_visibility", [account, archived, "Archived"], as: CoreNull.self)
+            let pinA = try await client.request("create_group_chat", [account, "Pin A", true], as: Int.self)
+            let pinB = try await client.request("create_group_chat", [account, "Pin B", true], as: Int.self)
+            let normal = try await client.request("create_group_chat", [account, "Normal", true], as: Int.self)
+            _ = try await client.miscSendTextMessage(accountId: account, chatId: pinA, text: "A")
+            _ = try await client.miscSendTextMessage(accountId: account, chatId: pinB, text: "B")
+            _ = try await client.miscSendTextMessage(accountId: account, chatId: normal, text: "N")
+            _ = try await client.request("set_chat_visibility", [account, pinA, "Pinned"], as: CoreNull.self)
+            _ = try await client.request("set_chat_visibility", [account, pinB, "Pinned"], as: CoreNull.self)
+
+            let foldersDir = FileManager.default.temporaryDirectory.appending(path: "DiguesPinDrag-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: foldersDir) }
+            let folders = ChatFolderStore(
+                accountId: account, defaults: defaults, localDirectory: foldersDir, cloudDirectoryProvider: { nil })
+            let list = ChatListViewController(session: session, accountId: account, folders: folders, defaults: defaults)
+            let window = NSWindow(
+                contentRect: CGRect(x: 0, y: 0, width: 320, height: 600), styleMask: [], backing: .buffered, defer: true)
+            window.contentViewController = list
+            await withCheckedContinuation { continuation in list.whenLoaded { continuation.resume() } }
+            list.view.layoutSubtreeIfNeeded()
+            let scroll = try #require(list.view.subviews.compactMap { $0 as? NSScrollView }.first)
+            let table = try #require(scroll.documentView as? SidebarTableView)
+
+            // Row 0 is the archive row, rows 1..2 are pinned, row 3 is unpinned.
+            #expect(list.tableView(table, pasteboardWriterForRow: 0) == nil)
+            let firstWriter = try #require(list.tableView(table, pasteboardWriterForRow: 1) as? NSPasteboardItem)
+            let firstRaw = try #require(firstWriter.string(forType: ChatListViewController.pinnedChatDragType))
+            let firstId = try #require(Int(firstRaw.split(separator: ":").last ?? ""))
+            let secondWriter = try #require(list.tableView(table, pasteboardWriterForRow: 2) as? NSPasteboardItem)
+            let secondRaw = try #require(secondWriter.string(forType: ChatListViewController.pinnedChatDragType))
+            let secondId = try #require(Int(secondRaw.split(separator: ":").last ?? ""))
+            #expect(list.tableView(table, pasteboardWriterForRow: 3) == nil)
+
+            // validateDrop: same-table pinned drag returns .move, foreign source or foreign account returns [].
+            let pinBoard = NSPasteboard(name: .init(UUID().uuidString))
+            defer { pinBoard.releaseGlobally() }
+            pinBoard.declareTypes([ChatListViewController.pinnedChatDragType], owner: nil)
+            pinBoard.setString(firstRaw, forType: ChatListViewController.pinnedChatDragType)
+            let localDrag = StubDraggingInfo(pasteboard: pinBoard, source: table, window: window)
+            #expect(list.tableView(table, validateDrop: localDrag, proposedRow: 0, proposedDropOperation: .above) == .move)
+            #expect(list.tableView(table, validateDrop: localDrag, proposedRow: 99, proposedDropOperation: .on) == .move)
+            let foreignTableDrag = StubDraggingInfo(pasteboard: pinBoard, source: NSTableView(), window: window)
+            #expect(list.tableView(table, validateDrop: foreignTableDrag, proposedRow: 1, proposedDropOperation: .above) == [])
+            let otherAccountBoard = NSPasteboard(name: .init(UUID().uuidString))
+            defer { otherAccountBoard.releaseGlobally() }
+            otherAccountBoard.declareTypes([ChatListViewController.pinnedChatDragType], owner: nil)
+            otherAccountBoard.setString("\(account + 999):\(firstId)", forType: ChatListViewController.pinnedChatDragType)
+            let otherAccountDrag = StubDraggingInfo(pasteboard: otherAccountBoard, source: table, window: window)
+            #expect(list.tableView(table, validateDrop: otherAccountDrag, proposedRow: 1, proposedDropOperation: .above) == [])
+
+            // File drops still validate as .copy on a chat row.
+            list.onDropFiles = { _, _ in }
+            let fileBoard = NSPasteboard(name: .init(UUID().uuidString))
+            defer { fileBoard.releaseGlobally() }
+            let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".txt")
+            try #require(fileBoard.writeObjects([url as NSURL]))
+            let rowCenter = table.convert(
+                NSPoint(x: table.rect(ofRow: 1).midX, y: table.rect(ofRow: 1).midY), to: nil)
+            let fileDrag = StubDraggingInfo(pasteboard: fileBoard, source: nil, location: rowCenter, window: window)
+            #expect(list.tableView(table, validateDrop: fileDrag, proposedRow: 1, proposedDropOperation: .on) == .copy)
+
+            // Dropping the first pinned chat past the pinned band clamps to the end of the pinned band and swaps them.
+            #expect(list.tableView(table, acceptDrop: localDrag, row: 99, dropOperation: .above))
+            let afterSwap = UserDefaults.standard.array(forKey: ChatListStore.pinnedOrderKey(account)) as? [Int]
+            #expect(afterSwap == [secondId, firstId])
+
+            // Dropping an unpinned chat id is refused.
+            #expect(!list.acceptPinnedDrop(chatId: normal, at: 1))
+
+            // In archived mode, pinned chat drops are refused.
+            list.openArchivedChats()
+            #expect(list.tableView(table, validateDrop: localDrag, proposedRow: 0, proposedDropOperation: .above) == [])
+        }
+    }
 }

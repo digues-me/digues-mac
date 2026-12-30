@@ -148,11 +148,16 @@ final class ChatFolderStore {
             for chat in archivedChats where folder.matches(chat) && seen.insert(chat.id).inserted {
                 matched.append(chat)
             }
-            matched.sort { lhs, rhs in
-                if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
-                return (lhs.lastUpdated ?? 0) > (rhs.lastUpdated ?? 0)
+            // Pinned chats already arrive in fixed pinned order from `rows`; keep that order and sort unpinned by recency.
+            let ordered = matched.enumerated().sorted { lhs, rhs in
+                if lhs.element.isPinned != rhs.element.isPinned { return lhs.element.isPinned }
+                if lhs.element.isPinned { return lhs.offset < rhs.offset }
+                let leftUpdated = lhs.element.lastUpdated ?? 0
+                let rightUpdated = rhs.element.lastUpdated ?? 0
+                if leftUpdated != rightUpdated { return leftUpdated > rightUpdated }
+                return lhs.offset < rhs.offset
             }
-            return matched.map { .chat($0) }
+            return ordered.map { .chat($0.element) }
         }
     }
 
