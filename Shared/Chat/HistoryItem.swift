@@ -216,4 +216,10 @@ extension ChatMessage {
     var isLiveLocationStart: Bool { systemMessageType == "LocationStreamingEnabled" }
     /// A place sent as a message, or a live location session.
     var isLocation: Bool { isLiveLocationStart || (viewType == "Text" && hasLocation == true) }
+    /// Outgoing messages whose text or caption can be edited via `send_edit_request`.
+    var canEditText: Bool {
+        id > 0 && isOutgoing && !isInfo && systemMessageType == "Unknown"
+            && !text.isEmpty && !isLocation
+            && ["Text", "Image", "Gif", "Video", "Audio", "Voice", "File"].contains(viewType)
+    }
 }

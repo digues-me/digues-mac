@@ -389,9 +389,7 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
 
     var lastVisibleEditableMessage: ChatMessage? {
         guard displayedNewest, !store.hasNewer, atBottom, visibleHistory.height > 0 else { return nil }
-        return rows(in: visibleHistory).reversed().lazy.compactMap { self.entries[$0].message }.first {
-            $0.id > 0 && $0.isOutgoing && $0.viewType == "Text" && !$0.isInfo && $0.systemMessageType == "Unknown"
-        }
+        return rows(in: visibleHistory).reversed().lazy.compactMap { self.entries[$0].message }.first(where: \.canEditText)
     }
 
     func scrollLine(older: Bool) {

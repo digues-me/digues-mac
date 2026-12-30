@@ -35,7 +35,7 @@ extension ChatViewController {
             add(String(localized: "Reply"), "arrowshape.turn.up.left", key: "r") { [weak self] in
                 self?.composer.reply(message, fragment: fragment)
             }
-            if message.isOutgoing && message.viewType == "Text" {
+            if message.canEditText {
                 add(String(localized: "Edit"), "pencil", key: "e") { [weak self] in self?.composer.edit(message) }
             }
             groups.append(rows)

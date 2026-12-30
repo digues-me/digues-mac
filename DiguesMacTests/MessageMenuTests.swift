@@ -1,10 +1,36 @@
 import AppKit
+import Chatmail
 import Testing
 
 @testable import Digues
 
 @MainActor @Suite
 struct MessageMenuTests {
+    @Test(arguments: [
+        ("Text", "Hello", 1, false, true),
+        ("Image", "Caption", 1, false, true),
+        ("File", "Notes", 1, false, true),
+        ("Video", "Clip", 1, false, true),
+        ("Image", "", 1, false, false),
+        ("Text", "Incoming", 2, false, false),
+        ("Call", "Missed call", 1, false, false),
+        ("Sticker", "hi", 1, false, false),
+        ("Text", "System", 1, true, false),
+    ])
+    func canEditTextAllowsOwnTextAndMediaCaptionsOnly(
+        viewType: String, text: String, fromId: Int, isInfo: Bool, expected: Bool
+    ) throws {
+        let json = """
+            {"id":42,"chatId":10,"fromId":\(fromId),"text":"\(text)","state":26,
+             "timestamp":100,"sortTimestamp":100,"receivedTimestamp":100,
+             "sender":{"id":\(fromId),"displayName":"Me","address":"me@example.org","color":"#5A8DEE"},
+             "viewType":"\(viewType)","dimensionsWidth":0,"dimensionsHeight":0,
+             "isInfo":\(isInfo),"systemMessageType":"Unknown"}
+            """
+        let message = try JSONDecoder().decode(ChatMessage.self, from: Data(json.utf8))
+        #expect(message.canEditText == expected)
+    }
+
     @Test func quickReactionsKeepAnOwnedEmojiWithinReachAndRecognizeTextPresentation() {
         let ranked = ReactionUsage.defaults
         let heart = MessageMenuReactions(owned: ["❤"], ranked: ranked)
