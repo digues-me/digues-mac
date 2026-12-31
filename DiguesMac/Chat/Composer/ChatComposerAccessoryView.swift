@@ -86,7 +86,7 @@ final class ChatComposerAccessoryView: NSView {
         thumb.isHidden = fragment != nil || !["Image", "Gif", "Video", "Sticker"].contains(message.viewType)
         needsLayout = true
         let media = thumb.isHidden ? nil : message.file
-        showThumbnail(media, video: message.viewType == "Video")
+        showThumbnail(media, video: message.viewType == "Video", spoiler: message.isSpoiler)
     }
 
     func show(url: URL, preview: LinkPreview?, imagePath: String?, accent: NSColor) {
@@ -104,16 +104,21 @@ final class ChatComposerAccessoryView: NSView {
         showThumbnail(imagePath, video: false)
     }
 
-    private func showThumbnail(_ media: String?, video: Bool) {
-        guard media != path else { return }
-        path = media
+    private func showThumbnail(_ media: String?, video: Bool, spoiler: Bool = false) {
+        let key = media.map { spoiler ? "spoiler:\($0)" : $0 }
+        guard key != path else { return }
+        path = key
         loading?.cancel()
-        imageLayer.contents = media.flatMap(ChatThumbnails.cached)
+        imageLayer.contents =
+            media.flatMap { spoiler ? SpoilerCoverCache.cached($0) : ChatThumbnails.cached($0) }
         placeholder.isHidden = imageLayer.contents != nil
         guard let media, imageLayer.contents == nil else { return }
         loading = Task { [weak self] in
-            let image = await ChatThumbnails.load(media, video: video)
-            guard let self, !Task.isCancelled, self.path == media else { return }
+            let image =
+                spoiler
+                ? await SpoilerCoverCache.load(media, isVideo: video)
+                : await ChatThumbnails.load(media, video: video)
+            guard let self, !Task.isCancelled, self.path == key else { return }
             self.imageLayer.contents = image
             self.placeholder.isHidden = image != nil
         }

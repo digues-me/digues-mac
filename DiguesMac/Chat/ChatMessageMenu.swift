@@ -71,11 +71,18 @@ extension ChatViewController {
                 }
             if let original { add(String(localized: "Copy Link"), "link") { SystemActions.copy(original.absoluteString) } }
         }
-        add(String(localized: "Forward…"), "arrowshape.turn.up.right") { [weak self] in self?.chooseRecipient(for: [message]) }
-        let pinned = store.pinned.contains { $0.id == message.id }
-        add(pinned ? String(localized: "Unpin") : String(localized: "Pin"), pinned ? "pin.slash" : "pin") { [store] in
-            Task { await store.setPinned(message, !pinned) }
+        if !message.isViewOnce {
+            add(String(localized: "Forward…"), "arrowshape.turn.up.right") { [weak self] in self?.chooseRecipient(for: [message])
+            }
         }
+        let pinned = store.pinned.contains { $0.id == message.id }
+        if pinned || !message.isViewOnce {
+            add(pinned ? String(localized: "Unpin") : String(localized: "Pin"), pinned ? "pin.slash" : "pin") { [store] in
+                Task { await store.setPinned(message, !pinned) }
+            }
+        }
+        let allowsExport = MacMediaSpoilerState.shared.allowsDirectMediaAccess(
+            for: message, accountId: store.accountId, isSelfTalk: store.chat?.isSelfTalk == true)
         if let file = message.file, message.downloadState ?? "Done" == "Done" {
             // A pack or native Ask card opens natively; its webxdc app stays reachable here.
             let isNativeAskCard =
@@ -92,10 +99,13 @@ extension ChatViewController {
                     self?.openStickerPack(message)
                 }
             }
-            let url = URL(fileURLWithPath: file)
-            add(String(localized: "Save As…"), "square.and.arrow.down") { [weak self] in self?.export(url, name: message.fileName)
+            if allowsExport {
+                let url = URL(fileURLWithPath: file)
+                add(String(localized: "Save As…"), "square.and.arrow.down") { [weak self] in
+                    self?.export(url, name: message.fileName)
+                }
+                add(String(localized: "Show in Finder"), "folder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
             }
-            add(String(localized: "Show in Finder"), "folder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
         }
         add(String(localized: "Info"), "info.circle") { [weak self] in self?.showInfo(for: message) }
         groups.append(rows)
@@ -106,7 +116,7 @@ extension ChatViewController {
         let owned = message.reactions?.reactions.filter(\.isFromSelf).map(\.emoji) ?? []
         let menu = ChatMessageMenuView(
             stamp: String(localized: "Sent at \(stamp)"), groups: groups,
-            reactions: canSend ? MessageMenuReactions(owned: owned) : nil
+            reactions: (!message.isViewOnce && canSend) ? MessageMenuReactions(owned: owned) : nil
         ) { [weak self] emoji in
             self?.react(to: message, with: emoji)
         }

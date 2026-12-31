@@ -40,6 +40,7 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
     private var previewFiles: [ChatPreviewItem] = []
     private var previewIndex = 0
     private var embeddedPreview: ChatQuickLookView?
+    private var viewOncePromptMessageId: Int?
     let header = ChatHeaderView()
     let pinnedBar = ChatPinnedBar()
     private let readError = NSTextField(labelWithString: "")
@@ -286,7 +287,9 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         }
         bar.forward = { [weak self] in
             guard let self else { return }
-            chooseRecipient(for: history.selectedMessages)
+            let forwardable = history.selectedMessages.filter { !$0.isViewOnce }
+            guard !forwardable.isEmpty else { return }
+            chooseRecipient(for: forwardable)
         }
         bar.delete = { [weak self] in
             guard let self else { return }
@@ -444,7 +447,11 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         case .location: presentAsSheet(ChatLocationMapController(locations: locations, focus: message, store: store))
         case .liveStatusSettings: onShowInfo?()
         case .media:
-            if BubbleContentKind(message) == .sticker { openStickerPack(message) } else { preview(message) }
+            if BubbleContentKind(message) == .sticker {
+                openStickerPack(message)
+            } else {
+                handleMediaTap(message)
+            }
         case .url(let url):
             switch MessageTextAction(url) {
             case .copy(let text): SystemActions.copy(text)
@@ -532,9 +539,89 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         alert.beginSheetModal(for: window)
     }
 
-    private func preview(_ message: ChatMessage) {
+    private func handleMediaTap(_ message: ChatMessage) {
+        let isSelfTalk = store.chat?.isSelfTalk == true
+        switch message.mediaConcealment {
+        case .none:
+            preview(message)
+        case .spoiler:
+            if MacMediaSpoilerState.shared.isRevealed(accountId: store.accountId, messageId: message.id) {
+                preview(message)
+            } else {
+                MacMediaSpoilerState.shared.reveal(accountId: store.accountId, messageId: message.id)
+                history.refreshMediaCovers()
+            }
+        case .viewOnce:
+            guard !MediaSpoiler.isLockedOutgoing(message, isSelfTalk: isSelfTalk),
+                !MacMediaSpoilerState.shared.isViewed(accountId: store.accountId, messageId: message.id),
+                store.chat?.isContactRequest != true
+            else { return }
+            requestViewOnceOpen(message)
+        }
+    }
+
+    private func requestViewOnceOpen(_ message: ChatMessage) {
+        guard viewOncePromptMessageId == nil else { return }
+        viewOncePromptMessageId = message.id
+        let accountId = store.accountId
+        let isSelfTalk = store.chat?.isSelfTalk == true
+        Task { [weak self] in
+            let authorized = await MacMediaSpoilerState.shared.requestReveal(
+                message, accountId: accountId, isSelfTalk: isSelfTalk)
+            guard let self else { return }
+            guard authorized, self.store.accountId == accountId, self.store.chat?.isContactRequest != true,
+                let window = self.view.window
+            else {
+                self.viewOncePromptMessageId = nil
+                return
+            }
+            let alert = NSAlert()
+            alert.messageText = String(localized: "View Once")
+            alert.informativeText = String(
+                localized: "You can only view this media once. After closing it, it will be deleted from this device.")
+            alert.addButton(withTitle: String(localized: "View"))
+            alert.addButton(withTitle: String(localized: "Cancel"))
+            alert.beginSheetModal(for: window) { [weak self] answer in
+                self?.viewOncePromptMessageId = nil
+                guard answer == .alertFirstButtonReturn else { return }
+                self?.presentViewOncePreview(message)
+            }
+        }
+    }
+
+    private func presentViewOncePreview(_ message: ChatMessage) {
         guard let item = ChatPreviewItem(message), let window = view.window else { return }
-        previewFiles = message.isViewerMedia ? store.messages.filter(\.isViewerMedia).compactMap(ChatPreviewItem.init) : [item]
+        guard !MacMediaSpoilerState.shared.isViewed(accountId: store.accountId, messageId: message.id) else { return }
+        MacMediaSpoilerState.shared.markViewed(accountId: store.accountId, messageId: message.id)
+        ViewOnceReaper.shared.beginViewing(accountId: store.accountId, messageId: message.id)
+        history.refreshMediaCovers()
+        dismissPreview()
+        let host = window.contentView ?? view
+        let preview = ChatQuickLookView(files: [item], index: 0, isViewOnce: true)
+        preview.frame = host.bounds
+        preview.autoresizingMask = [.width, .height]
+        preview.onClose = { [weak self] in
+            self?.dismissPreview()
+            self?.composer.focus()
+        }
+        preview.onViewOnceDismiss = { [store] in
+            Task { await store.consumeViewOnce(message) }
+        }
+        embeddedPreview = preview
+        host.addSubview(preview)
+        window.makeFirstResponder(preview)
+        preview.openPreview()
+    }
+
+    private func preview(_ message: ChatMessage) {
+        let isSelfTalk = store.chat?.isSelfTalk == true
+        guard !message.isViewOnce,
+            MacMediaSpoilerState.shared.allowsDirectMediaAccess(
+                for: message, accountId: store.accountId, isSelfTalk: isSelfTalk)
+        else { return }
+        guard let item = ChatPreviewItem(message), let window = view.window else { return }
+        let visible = MacMediaSpoilerState.shared.visibleViewerMessages(from: store.messages, accountId: store.accountId)
+        previewFiles = message.isViewerMedia ? visible.filter(\.isViewerMedia).compactMap(ChatPreviewItem.init) : [item]
         if !previewFiles.contains(where: { $0.messageId == item.messageId }) { previewFiles.append(item) }
         previewIndex = previewFiles.firstIndex(where: { $0.messageId == message.id }) ?? 0
         window.makeFirstResponder(view)

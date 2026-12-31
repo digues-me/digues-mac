@@ -934,13 +934,15 @@ final class ChatStore {
     @discardableResult func delete(_ messageIds: [Int], forAll: Bool) async -> Bool {
         let realIds = messageIds.filter { $0 > 0 }
         guard !realIds.isEmpty else { return true }
-        return await perform {
+        let deleted = await perform {
             if forAll {
                 try await client.deleteMessagesForAll(accountId: accountId, messageIds: realIds)
             } else {
                 try await client.deleteMessages(accountId: accountId, messageIds: realIds)
             }
         }
+        if deleted { ViewOnceReaper.shared.forgetOutgoing(accountId: accountId, messageIds: realIds) }
+        return deleted
     }
 
     /// Sends the viewed signal (for incoming View Once) and deletes the local copy after closing the viewer.
@@ -961,7 +963,7 @@ final class ChatStore {
             }
         }
         guard !forAll.isEmpty || !forMe.isEmpty else { return true }
-        return await perform {
+        let deleted = await perform {
             if !forAll.isEmpty {
                 try await client.deleteMessagesForAll(accountId: accountId, messageIds: forAll)
             }
@@ -969,9 +971,12 @@ final class ChatStore {
                 try await client.deleteMessages(accountId: accountId, messageIds: forMe)
             }
         }
+        if deleted { ViewOnceReaper.shared.forgetOutgoing(accountId: accountId, messageIds: forAll + forMe) }
+        return deleted
     }
 
     func setPinned(_ message: ChatMessage, _ isPinned: Bool) async {
+        guard !(isPinned && message.isViewOnce) else { return }
         _ = await perform {
             _ = try await client.request("set_pinned_message_state", [accountId, message.id, isPinned], as: CoreNull.self)
         }
@@ -1019,8 +1024,15 @@ final class ChatStore {
 
     /// Forwards to `chatId` in `targetAccountId`, this profile unless given; core copies messages across profiles.
     @discardableResult func forward(_ messageIds: [Int], to chatId: Int, in targetAccountId: Int? = nil) async -> Bool {
-        let viewOnceIds = Set(messages.filter(\.isViewOnce).map(\.id))
-        let allowedIds = messageIds.filter { !viewOnceIds.contains($0) }
+        let loaded = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        let unloadedIds = messageIds.filter { $0 > 0 && loaded[$0] == nil }
+        let fetched: [Int: MessageResult]? =
+            unloadedIds.isEmpty ? [:] : (try? await client.getMessages(accountId: accountId, messageIds: unloadedIds))
+        let allowedIds = messageIds.filter { id in
+            if let message = loaded[id] { return !message.isViewOnce }
+            if let fetched, case .message(let message) = fetched[id] { return !message.isViewOnce }
+            return false
+        }
         guard !allowedIds.isEmpty else { return false }
         return await perform {
             if let targetAccountId, targetAccountId != accountId {

@@ -36,6 +36,8 @@ final class ChatQuickLookView: NSView {
     private lazy var newer = viewerButton("chevron.right", String(localized: "Next item"), #selector(next))
     private lazy var close = viewerButton("xmark", String(localized: "Close preview"), #selector(dismiss))
     lazy var more = viewerButton("ellipsis", String(localized: "More"), #selector(openMenu))
+    let isViewOnce: Bool
+    private var viewOnceConsumed = false
     private var flight: NSView?
     private var closing = false
     private var inputMonitor: Any?
@@ -43,12 +45,14 @@ final class ChatQuickLookView: NSView {
     private var originalFullScreen: Bool?
     var sourceFrame: ((Int) -> CGRect)?
     var onClose: (() -> Void)?
+    var onViewOnceDismiss: (() -> Void)?
     var onShowInChat: ((Int) -> Void)?
     var onDelete: ((ChatMessage) -> Void)?
 
-    init(files: [ChatPreviewItem], index: Int) {
+    init(files: [ChatPreviewItem], index: Int, isViewOnce: Bool = false) {
         self.files = files
         self.index = index
+        self.isViewOnce = isViewOnce
         super.init(frame: .zero)
         wantsLayer = true
         appearance = NSAppearance(named: .darkAqua)
@@ -129,13 +133,17 @@ final class ChatQuickLookView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if let inputMonitor { NSEvent.removeMonitor(inputMonitor); self.inputMonitor = nil }
-        guard window != nil else { return }
+        guard window != nil else {
+            if isViewOnce { consumeViewOnceIfNeeded() }
+            return
+        }
         // Native video controls and filmstrip cells can own first responder while the viewer is open.
         inputMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .rightMouseDown, .leftMouseDown]) {
             [weak self] event in
             guard let self, let window = self.window, event.window === window, window.attachedSheet == nil else { return event }
             if event.type == .keyDown { return self.handleKey(event) ? nil : event }
             if event.type == .rightMouseDown || event.modifierFlags.contains(.control) {
+                if self.isViewOnce { return nil }
                 if let index = self.filmstrip.index(atWindowPoint: event.locationInWindow) { self.select(index) }
                 if let menu = self.actionMenu() { NSMenu.popUpContextMenu(menu, with: event, for: self); return nil }
             }
@@ -154,7 +162,9 @@ final class ChatQuickLookView: NSView {
             case "+", "=": media.setZoom(media.zoom.scale * 1.5)
             case "-": media.setZoom(media.zoom.scale / 1.5)
             case "0": media.setZoom(1)
-            case "c": copyMedia()
+            case "c":
+                guard !isViewOnce else { return true }
+                copyMedia()
             default: return false
             }
             return true
@@ -177,12 +187,12 @@ final class ChatQuickLookView: NSView {
     }
 
     private func showItem() {
-        older.isHidden = index <= 0
-        newer.isHidden = index + 1 >= files.count
-        filmstrip.isHidden = current?.message.isViewerMedia != true
-        more.isHidden = filmstrip.isHidden
+        older.isHidden = isViewOnce || index <= 0
+        newer.isHidden = isViewOnce || index + 1 >= files.count
+        filmstrip.isHidden = isViewOnce || current?.message.isViewerMedia != true
+        more.isHidden = isViewOnce || filmstrip.isHidden
         guard let item = current else { return }
-        title.stringValue = item.previewItemTitle ?? ""
+        title.stringValue = isViewOnce ? String(localized: "View Once") : (item.previewItemTitle ?? "")
         if item.message.isViewerMedia {
             media.show(item)
         } else {
@@ -197,6 +207,7 @@ final class ChatQuickLookView: NSView {
     }
 
     @discardableResult func loadGallery(client: any CoreClient, accountId: Int, chatId: Int) -> Task<Void, Never> {
+        guard !isViewOnce else { return Task {} }
         let loaded = Dictionary(files.map { ($0.messageId, $0) }, uniquingKeysWith: { first, _ in first })
         galleryLoad?.cancel()
         let load = Task { [weak self] in
@@ -208,8 +219,12 @@ final class ChatQuickLookView: NSView {
                 guard !Task.isCancelled else { return }
                 let batch = Array(missing[start..<min(start + 100, missing.count)])
                 guard let messages = try? await client.getMessages(accountId: accountId, messageIds: batch) else { return }
-                for (id, result) in messages {
-                    if case .message(let message) = result, message.isViewerMedia { found[id] = ChatPreviewItem(message) }
+                let candidates = messages.values.compactMap { result -> ChatMessage? in
+                    guard case .message(let message) = result, message.isViewerMedia else { return nil }
+                    return message
+                }
+                for message in MacMediaSpoilerState.shared.visibleViewerMessages(from: candidates, accountId: accountId) {
+                    found[message.id] = ChatPreviewItem(message)
                 }
             }
             guard !Task.isCancelled, let self, let current = self.current else { return }
@@ -258,7 +273,7 @@ final class ChatQuickLookView: NSView {
         let interruptedImage = flight?.subviews.first?.layer?.presentation()?.frame
         let interruptedAlpha = flight == nil ? nil : surface.layer?.presentation()?.opacity
         endFlight()
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+        guard !isViewOnce, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
             let item = current, item.message.isViewerMedia, let window, let screen = sourceFrame?(item.messageId),
             !screen.isEmpty, let image = media.poster, image.size.width > 0, image.size.height > 0
         else { completion(); return }
@@ -310,6 +325,12 @@ final class ChatQuickLookView: NSView {
         media.isHidden = document != nil
     }
 
+    private func consumeViewOnceIfNeeded() {
+        guard isViewOnce, !viewOnceConsumed else { return }
+        viewOnceConsumed = true
+        onViewOnceDismiss?()
+    }
+
     func closePreview() {
         galleryLoad?.cancel()
         media.stop()
@@ -318,11 +339,15 @@ final class ChatQuickLookView: NSView {
         if let originalFullScreen, let window, window.styleMask.contains(.fullScreen) != originalFullScreen {
             window.toggleFullScreen(nil)
         }
+        consumeViewOnceIfNeeded()
         removeFromSuperview()
     }
 
     isolated deinit {
         galleryLoad?.cancel()
         if let inputMonitor { NSEvent.removeMonitor(inputMonitor) }
+        if isViewOnce, !viewOnceConsumed {
+            onViewOnceDismiss?()
+        }
     }
 }

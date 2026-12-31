@@ -42,9 +42,11 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
     private struct PictureFile: Equatable {
         let path: String
         let isVideo: Bool
+        let isCover: Bool
     }
     private var pictureFiles: [PictureFile] = []
     private var pictures: [String: CGImage] = [:]
+    private var pictureIsCover: [String: Bool] = [:]
     private var pictureTask: Task<Void, Never>?
     private var inlineFile: String?
     private var inlineTask: Task<Void, Never>?
@@ -143,10 +145,15 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
         let media = row.quoteImage?.media
         if media != previous?.quoteImage?.media {
             quoteTask?.cancel()
-            quotePicture = media?.file.flatMap(BubbleImageCache.cached)?.image
+            quotePicture = media?.file.flatMap {
+                media?.isSpoiler == true ? SpoilerCoverCache.cached($0) : BubbleImageCache.cached($0)?.image
+            }
             if let media, let file = media.file, quotePicture == nil {
                 quoteTask = Task { [weak self] in
-                    let decoded = await BubbleImageCache.load(file, isVideo: media.isVideo)?.image
+                    let decoded =
+                        media.isSpoiler
+                        ? await SpoilerCoverCache.load(file, isVideo: media.isVideo)
+                        : await BubbleImageCache.load(file, isVideo: media.isVideo)?.image
                     guard !Task.isCancelled, let self, self.row?.quoteImage?.media == media else { return }
                     self.quotePicture = decoded
                     self.needsDisplay = true
@@ -303,26 +310,53 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
 
     private func loadPictures(_ tiles: [ChatRowLayout.MediaTile]) {
         let files = tiles.compactMap { tile in
-            tile.message.file.map { PictureFile(path: $0, isVideo: tile.message.viewType == "Video") }
+            tile.message.file.map {
+                PictureFile(path: $0, isVideo: tile.message.viewType == "Video", isCover: tile.cover != .none)
+            }
         }
         guard files != pictureFiles else { return }
         pictureFiles = files
         pictureTask?.cancel()
         var warm: [String: CGImage] = [:]
-        for file in files { warm[file.path] = pictures[file.path] ?? BubbleImageCache.cached(file.path)?.image }
+        var warmCover: [String: Bool] = [:]
+        var missing: [PictureFile] = []
+        for file in files {
+            if let existing = pictures[file.path], pictureIsCover[file.path] == file.isCover {
+                warm[file.path] = existing
+                warmCover[file.path] = file.isCover
+            } else if let cached = file.isCover
+                ? SpoilerCoverCache.cached(file.path) : BubbleImageCache.cached(file.path)?.image
+            {
+                warm[file.path] = cached
+                warmCover[file.path] = file.isCover
+            } else {
+                // Keep the blurred cover on screen while the sharp image decodes on reveal (no grey flash).
+                if !file.isCover, let cover = pictures[file.path] ?? SpoilerCoverCache.cached(file.path) {
+                    warm[file.path] = cover
+                    warmCover[file.path] = true
+                }
+                missing.append(file)
+            }
+        }
         pictures = warm
-        let missing = files.filter { warm[$0.path] == nil }
+        pictureIsCover = warmCover
         guard !missing.isEmpty else { return }
         let unsized = Set(
-            tiles.filter { $0.message.dimensionsWidth <= 0 || $0.message.dimensionsHeight <= 0 }
-                .compactMap(\.message.file).filter { BubbleImageCache.pixelSize($0) == nil })
+            tiles.filter {
+                $0.cover == .none && ($0.message.dimensionsWidth <= 0 || $0.message.dimensionsHeight <= 0)
+            }
+            .compactMap(\.message.file).filter { BubbleImageCache.pixelSize($0) == nil })
         pictureTask = Task { [weak self] in
             var resized = false
             for file in missing {
                 guard !Task.isCancelled else { return }
-                let picture = await BubbleImageCache.load(file.path, isVideo: file.isVideo)?.image
+                let picture =
+                    file.isCover
+                    ? await SpoilerCoverCache.load(file.path, isVideo: file.isVideo)
+                    : await BubbleImageCache.load(file.path, isVideo: file.isVideo)?.image
                 guard !Task.isCancelled else { return }
                 self?.pictures[file.path] = picture
+                self?.pictureIsCover[file.path] = file.isCover
                 self?.needsDisplay = true
                 if picture != nil, unsized.contains(file.path) { resized = true }
             }
@@ -333,7 +367,7 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
     func setInlinePlayback(_ visible: Bool) {
         let videos =
             visible && PowerSaving.shared.allows(.autoplayVideos)
-            ? (row?.mediaTiles ?? []).filter { $0.message.viewType == "Video" && $0.ready } : []
+            ? (row?.mediaTiles ?? []).filter { $0.message.viewType == "Video" && $0.ready && $0.cover == .none } : []
         for (id, movie) in movies where !videos.contains(where: { $0.message.id == id && $0.message.file == movie.file }) {
             movie.stop()
             movies[id] = nil
@@ -357,8 +391,10 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
             case "Sticker": .stickerAnimations
             default: nil
             }
+        let singleTileHidden = row?.mediaTiles.first.map { $0.cover != .none } ?? false
         let file =
-            visible && feature.map(PowerSaving.shared.allows) == true && row?.lottieTile == nil ? message?.file : nil
+            visible && !singleTileHidden && feature.map(PowerSaving.shared.allows) == true && row?.lottieTile == nil
+            ? message?.file : nil
         guard file != inlineFile else { return }
         inlineFile = file
         inlineTask?.cancel()
@@ -593,7 +629,8 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
             CGRect(x: quote.rect.minX, y: quote.rect.minY, width: 3, height: quote.rect.height).fill()
             context.restoreGState()
         }
-        if let box = row.quoteImage?.rect {
+        if let quoteImage = row.quoteImage {
+            let box = quoteImage.rect
             let clip = CGPath(roundedRect: box, cornerWidth: 4, cornerHeight: 4, transform: nil)
             if let quotePicture {
                 draw(quotePicture, in: box, clip: clip)
@@ -601,6 +638,15 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
                 NSColor.secondaryLabelColor.withAlphaComponent(0.18).setFill()
                 context.addPath(clip)
                 context.fillPath()
+            }
+            if quoteImage.media.isSpoiler {
+                context.saveGState()
+                context.addPath(clip)
+                context.clip()
+                NSColor.black.withAlphaComponent(0.35).setFill()
+                box.fill()
+                drawSymbol("eye.slash.fill", in: box.insetBy(dx: 7, dy: 7), color: .white)
+                context.restoreGState()
             }
         }
         if let (box, pixels) = row.webxdcIcon, let image = pixels {
@@ -610,12 +656,17 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
             let box = tile.rect
             let clip = row.mediaClip(in: box, edges: tile.edges)
             let file = tile.message.file
-            if let image = (file == inlineFile ? animatedFrame : nil) ?? file.flatMap({ pictures[$0] }) {
+            let isCovered = tile.cover != .none
+            let frame = isCovered ? nil : (file == inlineFile ? animatedFrame : nil)
+            if let image = frame ?? file.flatMap({ pictures[$0] }) {
                 draw(image, in: box, clip: clip)
             } else {
                 NSColor.secondaryLabelColor.withAlphaComponent(0.18).setFill()
                 context.addPath(clip)
                 context.fillPath()
+            }
+            if isCovered {
+                drawConcealmentOverlay(tile.cover, in: box, clip: clip, context: context)
             }
             if row.mediaTiles.count > 1, selectedIds.contains(tile.message.id) {
                 let badge = CGRect(x: box.maxX - 24, y: box.minY + 4, width: 20, height: 20)
@@ -741,6 +792,66 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
         }
     }
 
+    private func drawConcealmentOverlay(
+        _ cover: MacMediaSpoilerState.TileCover, in box: CGRect, clip: CGPath, context: CGContext
+    ) {
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.addPath(clip)
+        context.clip()
+        let scrimAlpha: CGFloat = cover == .viewed ? 0.52 : 0.30
+        NSColor.black.withAlphaComponent(scrimAlpha).setFill()
+        box.fill()
+
+        let symbolName: String
+        let label: String?
+        switch cover {
+        case .none:
+            return
+        case .spoiler:
+            symbolName = "eye.slash.fill"
+            label = nil
+        case .viewOnce:
+            symbolName = "1.circle.fill"
+            label = box.width >= 132 ? String(localized: "View Once") : nil
+        case .viewed:
+            symbolName = "1.circle"
+            label = box.width >= 120 ? String(localized: "Viewed") : nil
+        }
+
+        if let label {
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+                .foregroundColor: NSColor.white,
+            ]
+            let attributed = NSAttributedString(string: label, attributes: attributes)
+            let textSize = attributed.size()
+            let iconSize: CGFloat = 18
+            let spacing: CGFloat = 6
+            let padX: CGFloat = 12
+            let pillHeight: CGFloat = 32
+            let pillWidth = min(box.width - 16, padX * 2 + iconSize + spacing + ceil(textSize.width))
+            let pill = CGRect(
+                x: box.midX - pillWidth / 2, y: box.midY - pillHeight / 2, width: pillWidth, height: pillHeight)
+            NSColor.black.withAlphaComponent(0.58).setFill()
+            NSBezierPath(roundedRect: pill, xRadius: pillHeight / 2, yRadius: pillHeight / 2).fill()
+            let iconRect = CGRect(x: pill.minX + padX, y: pill.midY - iconSize / 2, width: iconSize, height: iconSize)
+            drawSymbol(symbolName, in: iconRect, color: .white)
+            let textRect = CGRect(
+                x: iconRect.maxX + spacing, y: pill.midY - textSize.height / 2,
+                width: max(0, pill.maxX - padX - (iconRect.maxX + spacing)), height: ceil(textSize.height))
+            attributed.draw(in: textRect)
+        } else {
+            let circleSize: CGFloat = min(44, min(box.width, box.height) * 0.6)
+            let circle = CGRect(
+                x: box.midX - circleSize / 2, y: box.midY - circleSize / 2, width: circleSize, height: circleSize)
+            NSColor.black.withAlphaComponent(0.55).setFill()
+            NSBezierPath(ovalIn: circle).fill()
+            let inset = circleSize * 0.25
+            drawSymbol(symbolName, in: circle.insetBy(dx: inset, dy: inset), color: .white)
+        }
+    }
+
     private func drawSymbol(_ name: String, in rect: CGRect, color: NSColor) {
         let icon = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(paletteColors: [color]))
@@ -775,6 +886,13 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
             }
         }
         return row.targets.first(where: { $0.rect.contains(point) })?.action
+    }
+
+    private func mediaTile(at location: CGPoint) -> ChatRowLayout.MediaTile? {
+        guard let row else { return nil }
+        let origin = row.origin(in: bounds.width)
+        let point = CGPoint(x: location.x - origin.x, y: location.y - origin.y)
+        return row.mediaTiles.first { $0.rect.contains(point) }
     }
 
     private func message(at location: CGPoint) -> ChatMessage? {
@@ -926,7 +1044,9 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
         }
         granularity = event.clickCount == 1 ? .character : event.clickCount == 2 ? .word : .paragraph
         if let action = action(at: start), !extends && event.clickCount == 1 || bodyBoundary(at: start, clamped: false) == nil {
-            if case .media = action { dragStart = start }
+            if case .media = action, let tile = mediaTile(at: start), tile.cover == .none, !tile.message.isViewOnce {
+                dragStart = start
+            }
             return
         }
         guard let index = bodyBoundary(at: start, clamped: false), let text = row?.body?.layout.text else {
@@ -951,7 +1071,9 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
             }
             return
         }
-        guard let start = dragStart, let file = message(at: start)?.file else { super.mouseDragged(with: event); return }
+        guard let start = dragStart, let tile = mediaTile(at: start), tile.cover == .none, !tile.message.isViewOnce,
+            let file = tile.message.file
+        else { super.mouseDragged(with: event); return }
         let point = convert(event.locationInWindow, from: nil)
         guard hypot(point.x - start.x, point.y - start.y) >= 4 else { return }
         dragStart = nil

@@ -631,6 +631,10 @@ final class AppModel {
         ChatFolderStore.forget(accountId: accountId, in: defaults)
         await ChatStore.forgetDrafts(accountId: accountId, in: defaults)
         LinkPreviewStore.forget(accountId: accountId, in: defaults)
+        ViewOnceReaper.shared.clearAccount(accountId: accountId)
+        #if os(macOS)
+            MacMediaSpoilerState.shared.clearAccount(accountId: accountId)
+        #endif
         // A duplicate of another profile on this device, restored from a backup, takes no key with it.
         if let backupProfile, await !RecoveryKey.inUse(backupProfile, client: client) {
             RecoveryKey.forget(backupProfile, in: defaults)

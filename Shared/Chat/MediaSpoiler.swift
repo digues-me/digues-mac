@@ -232,6 +232,8 @@ enum SpoilerCoverCache {
     private var activeViewerKeys: Set<String> = []
     private var inFlightDeletes: Set<String> = []
     private var sweepTask: Task<Void, Never>?
+    private var sweepPending = false
+    private var sweepPendingAccountId: Int?
 
     init(
         defaults: UserDefaults = .standard,
@@ -260,6 +262,29 @@ enum SpoilerCoverCache {
         persistOutgoing()
     }
 
+    func forgetOutgoing(accountId: Int, messageIds: [Int]) {
+        var changed = false
+        for messageId in messageIds where messageId > 0 {
+            let key = storageKey(accountId: accountId, messageId: messageId)
+            if pendingOutgoing.removeValue(forKey: key) != nil { changed = true }
+        }
+        if changed { persistOutgoing() }
+    }
+
+    func clearAccount(accountId: Int) {
+        let beforeOut = pendingOutgoing.count
+        pendingOutgoing = pendingOutgoing.filter { $0.value.accountId != accountId }
+        if pendingOutgoing.count != beforeOut { persistOutgoing() }
+        let beforeIn = pendingIncoming.count
+        pendingIncoming = pendingIncoming.filter { $0.value.accountId != accountId }
+        if pendingIncoming.count != beforeIn { persistIncoming() }
+    }
+
+    private func hasPendingOutgoing(for accountId: Int) -> Bool {
+        if accountId == 0 { return !pendingOutgoing.isEmpty }
+        return pendingOutgoing.values.contains { $0.accountId == accountId }
+    }
+
     func beginViewing(accountId: Int, messageId: Int) {
         guard messageId > 0 else { return }
         let key = storageKey(accountId: accountId, messageId: messageId)
@@ -275,16 +300,34 @@ enum SpoilerCoverCache {
         switch event.kind {
         case .overflow:
             scheduleSweep(accountId: event.contextId == 0 ? nil : event.contextId)
-        case .reactionsChanged, .msgsChanged:
-            guard let msgId = event.msgId, msgId > 0 else { return }
+        case .unknown("MsgDeleted"):
             let accountId = event.contextId
+            if hasPendingOutgoing(for: accountId) {
+                scheduleSweep(accountId: accountId == 0 ? nil : accountId)
+            }
+        case .reactionsChanged, .msgsChanged:
+            let accountId = event.contextId
+            guard let msgId = event.msgId, msgId > 0 else {
+                // Core emits MsgsChanged(chatId, 0) / (0, 0) after a synced Chat-Delete from another device.
+                if event.kind == .msgsChanged, hasPendingOutgoing(for: accountId) {
+                    scheduleSweep(accountId: accountId == 0 ? nil : accountId)
+                }
+                return
+            }
             Task { [weak self] in
-                guard let self,
-                    let message = try? await client.getMessage(accountId: accountId, messageId: msgId),
-                    message.isViewOnce, message.isOutgoing,
-                    let chat = try? await client.getBasicChatInfo(accountId: accountId, chatId: message.chatId)
-                else { return }
-                await self.reconcile(message: message, chat: chat, accountId: accountId, client: client)
+                guard let self else { return }
+                do {
+                    let message = try await client.getMessage(accountId: accountId, messageId: msgId)
+                    guard message.isViewOnce, message.isOutgoing,
+                        let chat = try? await client.getBasicChatInfo(accountId: accountId, chatId: message.chatId)
+                    else { return }
+                    await self.reconcile(message: message, chat: chat, accountId: accountId, client: client)
+                } catch {
+                    let key = self.storageKey(accountId: accountId, messageId: msgId)
+                    if self.pendingOutgoing[key] != nil {
+                        self.scheduleSweep(accountId: accountId)
+                    }
+                }
             }
         default:
             break
@@ -292,11 +335,28 @@ enum SpoilerCoverCache {
     }
 
     func scheduleSweep(accountId: Int? = nil) {
-        guard let client else { return }
-        sweepTask?.cancel()
+        guard client != nil else { return }
+        if sweepTask != nil {
+            if !sweepPending {
+                sweepPending = true
+                sweepPendingAccountId = accountId
+            } else if sweepPendingAccountId != accountId {
+                sweepPendingAccountId = nil
+            }
+            return
+        }
         sweepTask = Task { [weak self] in
             guard let self else { return }
-            await self.sweepAll(accountId: accountId, client: client)
+            defer { self.sweepTask = nil }
+            var nextAccountId: Int? = accountId
+            while !Task.isCancelled {
+                guard let client = self.client else { return }
+                await self.sweepAll(accountId: nextAccountId, client: client)
+                guard self.sweepPending else { break }
+                nextAccountId = self.sweepPendingAccountId
+                self.sweepPending = false
+                self.sweepPendingAccountId = nil
+            }
         }
     }
 
@@ -326,6 +386,7 @@ enum SpoilerCoverCache {
         for item in outgoing {
             guard !Task.isCancelled else { return }
             let key = storageKey(accountId: item.accountId, messageId: item.messageId)
+            guard pendingOutgoing[key] != nil, !inFlightDeletes.contains(key) else { continue }
             do {
                 let message = try await client.getMessage(accountId: item.accountId, messageId: item.messageId)
                 guard message.isViewOnce, message.isOutgoing else {
@@ -456,6 +517,8 @@ enum SpoilerCoverCache {
             do {
                 try await client.deleteMessagesForAll(accountId: accountId, messageIds: [message.id])
                 clearPendingOutgoing(for: key)
+                return
+            } catch is CancellationError {
                 return
             } catch {
                 // Unencrypted messages cannot be deleted for all; fall back to local deletion below.

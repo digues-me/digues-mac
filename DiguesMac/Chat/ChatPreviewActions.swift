@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 @MainActor
 extension ChatQuickLookView {
     func actionMenu() -> NSMenu? {
-        guard current?.message.isViewerMedia == true else { return nil }
+        guard !isViewOnce, current?.message.isViewerMedia == true else { return nil }
         let menu = NSMenu()
         func add(_ title: String, _ symbol: String, _ action: Selector) {
             let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
@@ -27,7 +27,7 @@ extension ChatQuickLookView {
     }
 
     @objc private func saveMedia() {
-        guard let item = current, let window else { return }
+        guard !isViewOnce, let item = current, let window else { return }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = ((item.message.fileName ?? item.url.lastPathComponent) as NSString).lastPathComponent
         panel.beginSheetModal(for: window) { [weak window] response in
@@ -43,7 +43,7 @@ extension ChatQuickLookView {
     }
 
     @objc func copyMedia() {
-        guard let item = current else { return }
+        guard !isViewOnce, let item = current else { return }
         let url = item.url
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
@@ -71,7 +71,7 @@ extension ChatQuickLookView {
     }
 
     @objc private func shareMedia() {
-        guard let item = current else { return }
+        guard !isViewOnce, let item = current else { return }
         NSSharingServicePicker(items: [item.url]).show(relativeTo: more.bounds, of: more, preferredEdge: .minY)
     }
 

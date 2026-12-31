@@ -363,6 +363,7 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
     }
 
     func reveal(_ id: Int) { revealed.insert(id); update() }
+    func refreshMediaCovers() { update() }
     func highlight(_ query: String, selection: Int?) {
         guard searchQuery != query || selectedHit != selection else { return }
         searchQuery = query
@@ -526,8 +527,11 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         let media = Dictionary(
             uniqueKeysWithValues: store.messages.compactMap { message -> (Int, ChatRowOptions.QuotedMedia)? in
                 guard ["Image", "Gif", "Sticker", "Video"].contains(message.viewType) else { return nil }
-                return (message.id, .init(file: message.file, isVideo: message.viewType == "Video"))
+                return (message.id, .init(file: message.file, isVideo: message.viewType == "Video", isSpoiler: message.isSpoiler))
             })
+        let isSelfTalk = store.chat?.isSelfTalk == true
+        let quoteSpoilers = store.quoteSpoilerState
+        let spoilerState = MacMediaSpoilerState.shared
         heights = next.map { entry in
             let group: Bool
             if case .item(.message(_, _, _, _, let column, _, _, _, _)) = entry { group = column } else { group = false }
@@ -556,6 +560,15 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
                 }
                 options.call = calls[message.id]
                 for id in entry.messageIds { options.reactors[id] = reactors[id] }
+                if case .item(.message(_, _, _, _, _, _, let album, _, _)) = entry, !album.isEmpty {
+                    for item in album where item.isSpoiler {
+                        options.mediaCovers[item.id] = spoilerState.tileCover(
+                            for: item, accountId: store.accountId, isSelfTalk: isSelfTalk)
+                    }
+                } else if message.isSpoiler {
+                    options.mediaCovers[message.id] = spoilerState.tileCover(
+                        for: message, accountId: store.accountId, isSelfTalk: isSelfTalk)
+                }
                 let shownText = PastedLinkCleaner.cleanedReceived(message, enabled: cleans) ?? message.text
                 options.editing = editingId.map { entry.messageIds.contains($0) } ?? false
                 options.revealed = revealed.contains(message.id)
@@ -565,15 +578,23 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
                 options.cleanReceivedLinks = cleans
                 if message.sender.id == 1 { options.selfName = selfName() }
                 if let id = entry.quote?.messageId, ownIds.contains(id) { options.quotedSelfName = selfName() }
-                if let quote = entry.quote, quote.image == nil, let id = quote.messageId,
-                    quote.chatId == nil || quote.chatId == message.chatId
-                {
-                    options.quotedMedia = media[id]
-                    if options.quotedMedia == nil, let previous = oldCache[entry.id],
-                        previous.layout.entry.quote == quote
-                    {
-                        // Keep the reserved thumbnail when the original leaves the loaded page.
-                        options.quotedMedia = previous.options.quotedMedia
+                if let quote = entry.quote {
+                    let spoilerFlag: Bool =
+                        if let id = quote.messageId {
+                            media[id]?.isSpoiler ?? quoteSpoilers[id] ?? (quote.image != nil)
+                        } else {
+                            quote.image != nil
+                        }
+                    if quote.image != nil {
+                        options.quotedMedia = .init(file: quote.image, isVideo: false, isSpoiler: spoilerFlag)
+                    } else if let id = quote.messageId, quote.chatId == nil || quote.chatId == message.chatId {
+                        if var found = media[id] {
+                            found.isSpoiler = spoilerFlag
+                            options.quotedMedia = found
+                        } else if let previous = oldCache[entry.id], previous.layout.entry.quote == quote {
+                            // Keep the reserved thumbnail when the original leaves the loaded page.
+                            options.quotedMedia = previous.options.quotedMedia
+                        }
                     }
                 }
                 if previews, message.file == nil,

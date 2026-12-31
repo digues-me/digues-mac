@@ -510,6 +510,7 @@ struct ChatRowOptions: Equatable {
     struct QuotedMedia: Equatable {
         let file: String?
         let isVideo: Bool
+        var isSpoiler = false
     }
 
     var webxdc: WebxdcBubble?
@@ -521,6 +522,8 @@ struct ChatRowOptions: Equatable {
     var linkPreview: LinkPreview?
     var quotedMedia: QuotedMedia?
     var quotedSelfName: String?
+    /// Concealment cover for each media message id in the row (single media or album tiles).
+    var mediaCovers: [Int: MacMediaSpoilerState.TileCover] = [:]
     var revealed = false
     var query = ""
     var selected = false
@@ -544,10 +547,12 @@ struct ChatRowLayout {
         let message: ChatMessage
         let rect: CGRect
         let edges: MosaicLayout.Edges
+        var cover: MacMediaSpoilerState.TileCover = .none
 
         var ready: Bool { message.file != nil && (message.downloadState ?? "Done") == "Done" }
         var symbol: String? {
             if !ready { return message.downloadState == "InProgress" ? "ellipsis" : "arrow.down" }
+            if cover != .none { return nil }
             return message.viewType == "Video" ? "play.fill" : nil
         }
     }
@@ -760,7 +765,13 @@ struct ChatRowLayout {
                     if isGroupColumn, let color = quote.authorDisplayColor {
                         Self.peerColor(id: 0, coreColor: color, style: style)
                     } else { accent }
-                let picture = quote.image.map { ChatRowOptions.QuotedMedia(file: $0, isVideo: false) } ?? options.quotedMedia
+                let picture: ChatRowOptions.QuotedMedia? =
+                    if let file = quote.image {
+                        ChatRowOptions.QuotedMedia(
+                            file: file, isVideo: false, isSpoiler: options.quotedMedia?.isSpoiler ?? (quote.messageId == nil))
+                    } else {
+                        options.quotedMedia
+                    }
                 let media: CGFloat = picture == nil ? 0 : 36
                 let textWidth = max(1, width - 14 - media)
                 let title = ChatTextLayout(Self.string(author, Self.nameFont, tint), width: textWidth, truncated: true)
@@ -788,7 +799,9 @@ struct ChatRowLayout {
                 let origin = CGPoint(x: x - mediaInset, y: y)
                 if !mosaic.isEmpty {
                     mediaTiles = zip(album, mosaic).map { owner, tile in
-                        MediaTile(message: owner, rect: tile.frame.offsetBy(dx: origin.x, dy: origin.y), edges: tile.edges)
+                        MediaTile(
+                            message: owner, rect: tile.frame.offsetBy(dx: origin.x, dy: origin.y), edges: tile.edges,
+                            cover: options.mediaCovers[owner.id] ?? .none)
                     }
                 } else {
                     var dims = CGSize(width: message.dimensionsWidth, height: message.dimensionsHeight)
@@ -806,7 +819,8 @@ struct ChatRowLayout {
                     mediaTiles = [
                         MediaTile(
                             message: message, rect: CGRect(origin: origin, size: dimensions),
-                            edges: [.top, .bottom, .left, .right])
+                            edges: [.top, .bottom, .left, .right],
+                            cover: options.mediaCovers[message.id] ?? .none)
                     ]
                 }
                 if kind == .sticker { fill = nil; gradient = [] }

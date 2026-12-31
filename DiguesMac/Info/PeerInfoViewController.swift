@@ -1590,8 +1590,36 @@ private final class PeerMediaTileView: NSView {
         imageLayer.actions = ["contents": NSNull()]
         layer?.addSublayer(imageLayer)
 
-        if let file = message.file, let cached = BubbleImageCache.cached(file) {
-            imageLayer.contents = cached.image
+        if let file = message.file {
+            if message.isSpoiler {
+                if let cached = SpoilerCoverCache.cached(file) { imageLayer.contents = cached }
+            } else if let cached = BubbleImageCache.cached(file) {
+                imageLayer.contents = cached.image
+            }
+        }
+        if message.isSpoiler {
+            let scrim = NSView()
+            scrim.wantsLayer = true
+            scrim.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.32).cgColor
+            scrim.translatesAutoresizingMaskIntoConstraints = false
+            let badge = NSImageView()
+            badge.image = NSImage(
+                systemSymbolName: message.isViewOnce ? "1.circle.fill" : "eye.slash.fill",
+                accessibilityDescription: message.isViewOnce
+                    ? String(localized: "View Once") : String(localized: "Spoiler"))
+            badge.contentTintColor = .white
+            badge.symbolConfiguration = .init(pointSize: 22, weight: .semibold)
+            badge.translatesAutoresizingMaskIntoConstraints = false
+            scrim.addSubview(badge)
+            addSubview(scrim)
+            NSLayoutConstraint.activate([
+                scrim.leadingAnchor.constraint(equalTo: leadingAnchor),
+                scrim.trailingAnchor.constraint(equalTo: trailingAnchor),
+                scrim.topAnchor.constraint(equalTo: topAnchor),
+                scrim.bottomAnchor.constraint(equalTo: bottomAnchor),
+                badge.centerXAnchor.constraint(equalTo: scrim.centerXAnchor),
+                badge.centerYAnchor.constraint(equalTo: scrim.centerYAnchor),
+            ])
         }
         if message.viewType == "Video", let ms = message.duration, ms > 0 {
             let pill = NSView()
@@ -1638,10 +1666,14 @@ private final class PeerMediaTileView: NSView {
     func loadThumbnail() -> Task<Void, Never>? {
         guard let file = message.file, imageLayer.contents == nil else { return nil }
         let isVideo = message.viewType == "Video"
+        let isSpoiler = message.isSpoiler
         return Task { [weak self] in
-            let entry = await BubbleImageCache.load(file, isVideo: isVideo)
-            guard let self, !Task.isCancelled, self.message.file == file, let entry else { return }
-            self.imageLayer.contents = entry.image
+            let image =
+                isSpoiler
+                ? await SpoilerCoverCache.load(file, isVideo: isVideo)
+                : await BubbleImageCache.load(file, isVideo: isVideo)?.image
+            guard let self, !Task.isCancelled, self.message.file == file, let image else { return }
+            self.imageLayer.contents = image
         }
     }
 
