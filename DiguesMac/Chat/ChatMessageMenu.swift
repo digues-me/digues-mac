@@ -107,7 +107,9 @@ extension ChatViewController {
                 add(String(localized: "Show in Finder"), "folder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
             }
         }
-        add(String(localized: "Info"), "info.circle") { [weak self] in self?.showInfo(for: message) }
+        if allowsExport {
+            add(String(localized: "Info"), "info.circle") { [weak self] in self?.showInfo(for: message) }
+        }
         groups.append(rows)
         rows = []
         add(String(localized: "Select"), "checkmark.circle") { [weak self] in self?.history.select(message) }

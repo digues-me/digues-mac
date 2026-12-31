@@ -39,14 +39,18 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
     private weak var flashLayer: CALayer?
     private weak var reactionLayer: CALayer?
     private var resourceTask: Task<Void, Never>?
+    private struct PictureKey: Hashable {
+        let path: String
+        let isCover: Bool
+    }
     private struct PictureFile: Equatable {
         let path: String
         let isVideo: Bool
         let isCover: Bool
+        var key: PictureKey { PictureKey(path: path, isCover: isCover) }
     }
     private var pictureFiles: [PictureFile] = []
-    private var pictures: [String: CGImage] = [:]
-    private var pictureIsCover: [String: Bool] = [:]
+    private var pictures: [PictureKey: CGImage] = [:]
     private var pictureTask: Task<Void, Never>?
     private var inlineFile: String?
     private var inlineTask: Task<Void, Never>?
@@ -317,29 +321,26 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
         guard files != pictureFiles else { return }
         pictureFiles = files
         pictureTask?.cancel()
-        var warm: [String: CGImage] = [:]
-        var warmCover: [String: Bool] = [:]
+        var warm: [PictureKey: CGImage] = [:]
         var missing: [PictureFile] = []
         for file in files {
-            if let existing = pictures[file.path], pictureIsCover[file.path] == file.isCover {
-                warm[file.path] = existing
-                warmCover[file.path] = file.isCover
+            if let existing = pictures[file.key] {
+                warm[file.key] = existing
             } else if let cached = file.isCover
                 ? SpoilerCoverCache.cached(file.path) : BubbleImageCache.cached(file.path)?.image
             {
-                warm[file.path] = cached
-                warmCover[file.path] = file.isCover
+                warm[file.key] = cached
             } else {
-                // Keep the blurred cover on screen while the sharp image decodes on reveal (no grey flash).
-                if !file.isCover, let cover = pictures[file.path] ?? SpoilerCoverCache.cached(file.path) {
-                    warm[file.path] = cover
-                    warmCover[file.path] = true
+                // Keep the blurred cover under its cover key while the sharp image decodes on reveal (no grey flash).
+                if !file.isCover,
+                    let cover = pictures[PictureKey(path: file.path, isCover: true)] ?? SpoilerCoverCache.cached(file.path)
+                {
+                    warm[PictureKey(path: file.path, isCover: true)] = cover
                 }
                 missing.append(file)
             }
         }
         pictures = warm
-        pictureIsCover = warmCover
         guard !missing.isEmpty else { return }
         let unsized = Set(
             tiles.filter {
@@ -355,8 +356,7 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
                     ? await SpoilerCoverCache.load(file.path, isVideo: file.isVideo)
                     : await BubbleImageCache.load(file.path, isVideo: file.isVideo)?.image
                 guard !Task.isCancelled else { return }
-                self?.pictures[file.path] = picture
-                self?.pictureIsCover[file.path] = file.isCover
+                self?.pictures[file.key] = picture
                 self?.needsDisplay = true
                 if picture != nil, unsized.contains(file.path) { resized = true }
             }
@@ -658,7 +658,11 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
             let file = tile.message.file
             let isCovered = tile.cover != .none
             let frame = isCovered ? nil : (file == inlineFile ? animatedFrame : nil)
-            if let image = frame ?? file.flatMap({ pictures[$0] }) {
+            let tileImage = file.flatMap {
+                pictures[PictureKey(path: $0, isCover: isCovered)]
+                    ?? (isCovered ? nil : pictures[PictureKey(path: $0, isCover: true)])
+            }
+            if let image = frame ?? tileImage {
                 draw(image, in: box, clip: clip)
             } else {
                 NSColor.secondaryLabelColor.withAlphaComponent(0.18).setFill()
@@ -895,6 +899,15 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
         return row.mediaTiles.first { $0.rect.contains(point) }
     }
 
+    private func draggableFile(at location: CGPoint) -> String? {
+        if let tile = mediaTile(at: location) {
+            guard tile.cover == .none, !tile.message.isViewOnce else { return nil }
+            return tile.message.file
+        }
+        guard let message = message(at: location), !message.isViewOnce, !message.isSpoiler else { return nil }
+        return message.file
+    }
+
     private func message(at location: CGPoint) -> ChatMessage? {
         guard let row else { return nil }
         if let avatar, !avatar.isHidden, avatar.frame.contains(location) { return row.entry.message }
@@ -1044,7 +1057,7 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
         }
         granularity = event.clickCount == 1 ? .character : event.clickCount == 2 ? .word : .paragraph
         if let action = action(at: start), !extends && event.clickCount == 1 || bodyBoundary(at: start, clamped: false) == nil {
-            if case .media = action, let tile = mediaTile(at: start), tile.cover == .none, !tile.message.isViewOnce {
+            if case .media = action, draggableFile(at: start) != nil {
                 dragStart = start
             }
             return
@@ -1071,15 +1084,15 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
             }
             return
         }
-        guard let start = dragStart, let tile = mediaTile(at: start), tile.cover == .none, !tile.message.isViewOnce,
-            let file = tile.message.file
-        else { super.mouseDragged(with: event); return }
+        guard let start = dragStart, let file = draggableFile(at: start) else { super.mouseDragged(with: event); return }
         let point = convert(event.locationInWindow, from: nil)
         guard hypot(point.x - start.x, point.y - start.y) >= 4 else { return }
         dragStart = nil
         let url = URL(fileURLWithPath: file)
         let item = NSDraggingItem(pasteboardWriter: url as NSURL)
-        let preview = pictures[file].map { NSImage(cgImage: $0, size: .zero) } ?? NSWorkspace.shared.icon(forFile: file)
+        let preview =
+            pictures[PictureKey(path: file, isCover: false)].map { NSImage(cgImage: $0, size: .zero) }
+            ?? NSWorkspace.shared.icon(forFile: file)
         item.setDraggingFrame(CGRect(x: start.x - 26, y: start.y - 26, width: 52, height: 52), contents: preview)
         beginDraggingSession(with: [item], event: event, source: self)
     }

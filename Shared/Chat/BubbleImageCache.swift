@@ -78,6 +78,7 @@ enum BubbleImageCache {
             guard let frame = still(path) else { return nil }
             pixels = frame
         }
+        guard !Task.isCancelled else { return nil }
         let entry = Entry(file: path, image: wrap(pixels, for: path), durationSeconds: duration)
         cache.setObject(Box(entry), forKey: path as NSString, cost: pixels.bytesPerRow * pixels.height)
         paths.withLock { _ = $0.insert(path) }

@@ -762,7 +762,10 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         if note.name == NSWindow.willCloseNotification || note.name == NSWindow.didResignKeyNotification {
             store.isVisible = false
             saveDraft()
-            if note.name == NSWindow.willCloseNotification { leavePresence() }
+            if note.name == NSWindow.willCloseNotification {
+                dismissPreview()
+                leavePresence()
+            }
         } else {
             updateVisibility()
             if isChatActiveForPresence { syncPresenceChannels() }
