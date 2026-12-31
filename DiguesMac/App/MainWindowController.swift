@@ -103,7 +103,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, Digu
             let section = sidebar?.selectedTab == .settings ? sidebar?.settings.selection : preProfileSettings?.selection
             let shouldRestoreSettings = model.chatToOpen == nil
             let split = MainSplitViewController(session: session, accountId: accountId, model: model)
-            let workspace = MainWorkspaceViewController(split: split, session: session, accountId: accountId)
+            let workspace = MainWorkspaceViewController(split: split, session: session, accountId: accountId, model: model)
             wireWorkspace(workspace)
             if let section, shouldRestoreSettings { split.showSettings(section: section) }
             pendingWorkspace = workspace
@@ -593,13 +593,17 @@ private final class MainWorkspaceViewController: NSViewController {
     let split: MainSplitViewController
     let session: CoreSession
     let accountId: Int
+    let model: AppModel
     private(set) var profile: PeerInfoViewController?
+    private var profileAuthTask: Task<Void, Never>?
 
-    init(split: MainSplitViewController, session: CoreSession, accountId: Int) {
+    init(split: MainSplitViewController, session: CoreSession, accountId: Int, model: AppModel) {
         self.split = split
         self.session = session
         self.accountId = accountId
+        self.model = model
         super.init(nibName: nil, bundle: nil)
+        split.onRelock = { [weak self] in self?.hidePeerInfo() }
     }
 
     required init?(coder: NSCoder) { nil }
@@ -614,10 +618,31 @@ private final class MainWorkspaceViewController: NSViewController {
     }
 
     func togglePeerInfo(chatId: Int) {
+        profileAuthTask?.cancel()
+        profileAuthTask = nil
         if profile?.chatId == chatId { hidePeerInfo(); return }
+        if ChatLockPreferences.isLocked(accountId: accountId, chatId: chatId), split.currentChatId != chatId {
+            profileAuthTask = Task { [weak self] in
+                do {
+                    try await DeviceOwner.confirm(String(localized: "Unlock this chat"))
+                } catch {
+                    if !NSApp.isActive { MacPrivacyCover.show() }
+                    return
+                }
+                if !NSApp.isActive { MacPrivacyCover.show() }
+                guard !Task.isCancelled, let self else { return }
+                self.presentPeerInfo(chatId: chatId)
+            }
+            return
+        }
+        presentPeerInfo(chatId: chatId)
+    }
+
+    private func presentPeerInfo(chatId: Int) {
         hidePeerInfo()
-        let next = PeerInfoViewController(session: session, accountId: accountId, chatId: chatId)
+        let next = PeerInfoViewController(session: session, accountId: accountId, chatId: chatId, model: model)
         next.onCall = { [weak split] chat, video in split?.startCall(in: chat, video: video) }
+        next.onLockChanged = { [weak split] locked in split?.handleChatLockToggled(chatId: chatId, locked: locked) }
         profile = next
         next.onClose = { [weak self] in
             self?.hidePeerInfo(); _ = self?.split.focusComposer()
@@ -649,6 +674,8 @@ private final class MainWorkspaceViewController: NSViewController {
     }
 
     func hidePeerInfo() {
+        profileAuthTask?.cancel()
+        profileAuthTask = nil
         guard let profile else { return }
         self.profile = nil
         profile.onReady = nil

@@ -6,6 +6,7 @@ import UserNotifications
 
 @MainActor
 final class NotificationsSettingsViewController: NSViewController {
+    private let model: AppModel?
     private let onBadgePreferenceChanged: (() -> Void)?
 
     private let permissionLabel = NSTextField(labelWithString: "")
@@ -13,18 +14,30 @@ final class NotificationsSettingsViewController: NSViewController {
     private let enabledCheck = NSButton(
         checkboxWithTitle: String(localized: "Show notifications for incoming messages"), target: nil, action: nil)
     private let previewCheck = NSButton(checkboxWithTitle: String(localized: "Show message preview"), target: nil, action: nil)
+    private let lockedLabel = NSTextField(labelWithString: String(localized: "Locked Chats"))
+    private let lockedPopup = NSPopUpButton()
+    private let lockedNote = NSTextField(wrappingLabelWithString: "")
     private let soundCheck = NSButton(checkboxWithTitle: String(localized: "Play notification sound"), target: nil, action: nil)
     private let badgeCheck = NSButton(
         checkboxWithTitle: String(localized: "Show unread count on Dock icon"), target: nil, action: nil)
     private var currentAuthStatus: UNAuthorizationStatus = .notDetermined
+    private var updatingLockedLevel = false
+    private var updatingShowsPreview = false
 
-    init(onBadgePreferenceChanged: (() -> Void)? = nil) {
+    init(model: AppModel? = nil, onBadgePreferenceChanged: (() -> Void)? = nil) {
+        self.model = model
         self.onBadgePreferenceChanged = onBadgePreferenceChanged
         super.init(nibName: nil, bundle: nil)
-        preferredContentSize = NSSize(width: 540, height: 270)
+        preferredContentSize = NSSize(width: 540, height: 330)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(lockPreferencesChanged), name: ChatLockPreferences.didChangeNotification, object: nil)
     }
 
     required init?(coder: NSCoder) { nil }
+
+    isolated deinit {
+        NotificationCenter.default.removeObserver(self, name: ChatLockPreferences.didChangeNotification, object: nil)
+    }
 
     override func loadView() {
         let root = NSView(frame: NSRect(origin: .zero, size: preferredContentSize))
@@ -48,6 +61,21 @@ final class NotificationsSettingsViewController: NSViewController {
         enabledCheck.action = #selector(enabledChanged)
         previewCheck.target = self
         previewCheck.action = #selector(previewChanged)
+        lockedLabel.font = MacTypography.body
+        lockedLabel.textColor = .labelColor
+        lockedPopup.target = self
+        lockedPopup.action = #selector(lockedLevelChanged)
+        for level in LockedChatNotificationLevel.allCases.reversed() {
+            let item = NSMenuItem(title: level.localizedTitle, action: nil, keyEquivalent: "")
+            item.representedObject = level.rawValue
+            lockedPopup.menu?.addItem(item)
+        }
+        let lockedRow = NSStackView(views: [lockedLabel, lockedPopup])
+        lockedRow.orientation = .horizontal
+        lockedRow.alignment = .centerY
+        lockedRow.spacing = 10
+        lockedNote.font = .systemFont(ofSize: 11)
+        lockedNote.textColor = .secondaryLabelColor
         soundCheck.target = self
         soundCheck.action = #selector(soundChanged)
         badgeCheck.target = self
@@ -59,10 +87,13 @@ final class NotificationsSettingsViewController: NSViewController {
         note.font = .systemFont(ofSize: 11)
         note.textColor = .secondaryLabelColor
 
-        let stack = NSStackView(views: [permissionRow, divider, enabledCheck, previewCheck, soundCheck, badgeCheck, note])
+        let stack = NSStackView(views: [
+            permissionRow, divider, enabledCheck, previewCheck, lockedRow, lockedNote, soundCheck, badgeCheck, note,
+        ])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12
+        stack.setCustomSpacing(4, after: lockedRow)
         stack.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(stack)
 
@@ -73,6 +104,7 @@ final class NotificationsSettingsViewController: NSViewController {
             stack.bottomAnchor.constraint(lessThanOrEqualTo: root.bottomAnchor, constant: -24),
             permissionRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
             divider.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            lockedNote.widthAnchor.constraint(equalTo: stack.widthAnchor),
             note.widthAnchor.constraint(equalTo: stack.widthAnchor),
         ])
 
@@ -88,12 +120,26 @@ final class NotificationsSettingsViewController: NSViewController {
 
     private func syncControls() {
         let enabled = NotificationPreferences.isEnabled()
+        let showsPreview = NotificationPreferences.showsPreview()
         enabledCheck.state = enabled ? .on : .off
-        previewCheck.state = NotificationPreferences.showsPreview() ? .on : .off
+        previewCheck.state = showsPreview ? .on : .off
         soundCheck.state = NotificationPreferences.playsSound() ? .on : .off
         badgeCheck.state = NotificationPreferences.showsBadge() ? .on : .off
-        previewCheck.isEnabled = enabled
+        previewCheck.isEnabled = enabled && !updatingShowsPreview
         soundCheck.isEnabled = enabled
+        let shownLevel = showsPreview ? ChatLockPreferences.defaultNotificationLevel() : .hidden
+        if let idx = lockedPopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == shownLevel.rawValue }) {
+            lockedPopup.selectItem(at: idx)
+        }
+        lockedPopup.isEnabled = enabled && showsPreview && !updatingLockedLevel
+        lockedNote.stringValue =
+            showsPreview
+            ? String(localized: "You can change this for each locked chat in its info")
+            : String(localized: "Locked chats show no details while Show Preview is off")
+    }
+
+    @objc nonisolated private func lockPreferencesChanged() {
+        Task { @MainActor [weak self] in self?.syncControls() }
     }
 
     private func refreshPermissionStatus() {
@@ -142,7 +188,51 @@ final class NotificationsSettingsViewController: NSViewController {
     }
 
     @objc private func previewChanged() {
-        NotificationPreferences.setShowsPreview(previewCheck.state == .on)
+        let target = previewCheck.state == .on
+        guard let model else {
+            NotificationPreferences.setShowsPreview(target)
+            syncControls()
+            return
+        }
+        guard !updatingShowsPreview else {
+            syncControls()
+            return
+        }
+        updatingShowsPreview = true
+        previewCheck.isEnabled = false
+        Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.updatingShowsPreview = false
+                self.syncControls()
+            }
+            _ = await model.setNotificationPreviewsEnabled(target)
+        }
+    }
+
+    @objc private func lockedLevelChanged() {
+        guard let raw = lockedPopup.selectedItem?.representedObject as? String,
+            let level = LockedChatNotificationLevel(rawValue: raw)
+        else { return }
+        guard let model else {
+            ChatLockPreferences.setDefaultNotificationLevel(level)
+            syncControls()
+            return
+        }
+        guard !updatingLockedLevel else {
+            syncControls()
+            return
+        }
+        updatingLockedLevel = true
+        lockedPopup.isEnabled = false
+        Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.updatingLockedLevel = false
+                self.syncControls()
+            }
+            _ = await model.setLockedChatsNotificationLevel(level)
+        }
     }
 
     @objc private func soundChanged() {
@@ -161,11 +251,17 @@ final class NotificationsSettingsViewController: NSViewController {
 final class PrivacySettingsViewController: NSViewController {
     private let model: AppModel
     private var phaseLoop: ObservationLoop?
+    private var lockSyncLoop: ObservationLoop?
     private var loadTask: Task<Void, Never>?
     private var readReceiptsTask: Task<Void, Never>?
     private var loadedAccountId: Int?
     /// Last successfully read core value; nil until read so a failed read is never saved back.
     private var loadedReadReceipts: Bool?
+
+    private lazy var lockICloudCheck = NSButton(
+        checkboxWithTitle: String(localized: "Sync locked chats with iCloud Drive"), target: self,
+        action: #selector(lockICloudToggled))
+    private let lockICloudNote = NSTextField(wrappingLabelWithString: "")
 
     private var filterDownload: Task<Void, Never>?
     private lazy var filterButton = NSButton(
@@ -200,6 +296,7 @@ final class PrivacySettingsViewController: NSViewController {
 
     isolated deinit {
         phaseLoop?.cancel()
+        lockSyncLoop?.cancel()
         loadTask?.cancel()
         readReceiptsTask?.cancel()
     }
@@ -239,13 +336,16 @@ final class PrivacySettingsViewController: NSViewController {
         cleanRow.spacing = 8
         cleanReceivedLinksNote.font = .systemFont(ofSize: 11)
         cleanReceivedLinksNote.textColor = .secondaryLabelColor
+        lockICloudNote.font = .systemFont(ofSize: 11)
+        lockICloudNote.textColor = .secondaryLabelColor
         let stack = NSStackView(views: [
-            hidden, relay, readReceiptsCheck, readReceiptsNote, sends, linkPreviewsCheck, linkPreviewsNote, cleanRow,
-            cleanReceivedLinksCheck, cleanReceivedLinksNote, statusLabel,
+            hidden, lockICloudCheck, lockICloudNote, relay, readReceiptsCheck, readReceiptsNote, sends, linkPreviewsCheck,
+            linkPreviewsNote, cleanRow, cleanReceivedLinksCheck, cleanReceivedLinksNote, statusLabel,
         ])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 8
+        stack.setCustomSpacing(16, after: lockICloudNote)
         stack.setCustomSpacing(16, after: readReceiptsNote)
         stack.setCustomSpacing(16, after: linkPreviewsNote)
         stack.setCustomSpacing(16, after: cleanReceivedLinksNote)
@@ -257,6 +357,7 @@ final class PrivacySettingsViewController: NSViewController {
             stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 28),
             stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -28),
             stack.bottomAnchor.constraint(lessThanOrEqualTo: root.bottomAnchor, constant: -24),
+            lockICloudNote.widthAnchor.constraint(equalTo: stack.widthAnchor),
             readReceiptsNote.widthAnchor.constraint(equalTo: stack.widthAnchor),
             linkPreviewsNote.widthAnchor.constraint(equalTo: stack.widthAnchor),
             cleanReceivedLinksNote.widthAnchor.constraint(equalTo: stack.widthAnchor),
@@ -265,6 +366,7 @@ final class PrivacySettingsViewController: NSViewController {
 
         view = root
         phaseLoop = ObservationLoop { [weak self] in self?.observePhase() }
+        lockSyncLoop = ObservationLoop { [weak self] in self?.refreshLockSync() }
         reloadValues()
     }
 
@@ -372,6 +474,49 @@ final class PrivacySettingsViewController: NSViewController {
         filterButton.isEnabled = linkCleaningEnabled && filterDownload == nil
         UserDefaults.standard.set(cleanReceivedLinksCheck.state == .on, forKey: PastedLinkCleaner.receivedKey)
         PastedLinkCleaner.forgetReceived()
+    }
+
+    private func refreshLockSync() {
+        guard let accountId = activeAccountId, let store = model.chatLockSync, store.accountId == accountId else {
+            lockICloudCheck.isEnabled = false
+            lockICloudCheck.state = .off
+            lockICloudNote.stringValue = String(localized: "Create or sign in to a profile first.")
+            return
+        }
+        lockICloudCheck.isEnabled = true
+        lockICloudCheck.state = store.syncWithICloud ? .on : .off
+        switch store.cloudStatus {
+        case .idle:
+            lockICloudNote.stringValue = String(
+                localized:
+                    "Keep locked chats and their notification settings in sync across your iPhone and Mac. Only hashed chat identifiers are stored in iCloud Drive."
+            )
+        case .syncing:
+            lockICloudNote.stringValue = String(localized: "Syncing locked chats with iCloud Drive…")
+        case .synced(let date):
+            if date == .distantPast {
+                lockICloudNote.stringValue = String(localized: "Locked chats are synced with iCloud Drive.")
+            } else {
+                lockICloudNote.stringValue = String(
+                    localized:
+                        "Locked chats are saved in iCloud Drive. Last synced \(date.formatted(date: .abbreviated, time: .shortened))."
+                )
+            }
+        case .unavailable:
+            lockICloudNote.stringValue = String(
+                localized:
+                    "iCloud Drive is unavailable on this device. Check that you're signed in to iCloud and iCloud Drive is turned on in Settings."
+            )
+        case .failed(let message):
+            lockICloudNote.stringValue = String(localized: "Couldn't sync with iCloud Drive: \(message)")
+        }
+    }
+
+    @objc private func lockICloudToggled() {
+        guard let accountId = activeAccountId else { return }
+        let store = model.ensureChatLockSync(accountId: accountId)
+        store.syncWithICloud = lockICloudCheck.state == .on
+        refreshLockSync()
     }
 
     @objc private func linkPreviewsToggled() {

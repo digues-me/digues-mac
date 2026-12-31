@@ -18,7 +18,9 @@ final class CallManager: CallCoordinator {
         guard !NSApp.isActive, AppModel.supportsUserNotifications, NotificationPreferences.isEnabled() else { return true }
         let content = UNMutableNotificationContent()
         content.title = String(localized: "Incoming call")
-        if NotificationPreferences.showsPreview() {
+        if NotificationPreferences.showsPreview(),
+            ChatLockPreferences.effectiveNotificationLevel(accountId: call.accountId, chatId: call.chatId) != .hidden
+        {
             content.title = call.name
             content.body = [call.statusText, call.profile].compactMap { $0 }.joined(separator: " · ")
         }

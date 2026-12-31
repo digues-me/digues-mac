@@ -296,6 +296,7 @@ extension AppModel {
             return false
         }
         ChatLockPreferences.setLocked(locked, accountId: accountId, chatId: chatId)
+        if chatLockSync?.accountId == accountId { chatLockSync?.recordLocalChange() }
         if locked {
             clearDeliveredNotifications(accountId: accountId, chatId: chatId, includeFailedReplies: true)
             let group = Self.interactionGroup(accountId: accountId, chatId: chatId)
@@ -350,6 +351,7 @@ extension AppModel {
             }
         }
         ChatLockPreferences.setDefaultNotificationLevel(level, in: defaults)
+        if defaults === NotificationPreferences.store { chatLockSync?.recordLocalChange(defaultLevelChanged: true) }
         if level < current {
             let affected = ChatLockPreferences.lockedChatsUsingDefault(in: defaults)
             if useDefaultBannerCleanup {
@@ -409,6 +411,9 @@ extension AppModel {
     ) {
         let previous = ChatLockPreferences.effectiveNotificationLevel(accountId: accountId, chatId: chatId, in: defaults)
         ChatLockPreferences.setNotificationOverride(level, accountId: accountId, chatId: chatId, in: defaults)
+        if defaults === NotificationPreferences.store, chatLockSync?.accountId == accountId {
+            chatLockSync?.recordLocalChange()
+        }
         let updated = ChatLockPreferences.effectiveNotificationLevel(accountId: accountId, chatId: chatId, in: defaults)
         if updated < previous {
             if let clearBanners {
@@ -509,6 +514,51 @@ extension AppModel {
             _ = await sendNotificationReply(accountId: accountId, chatId: chatId, text: text)
         }
     #endif
+
+    /// Returns or creates the active profile's `ChatLockSyncStore` and refreshes its address and client binding.
+    @discardableResult
+    func ensureChatLockSync(accountId: Int) -> ChatLockSyncStore {
+        let address = profiles.profiles.first { $0.id == accountId }?.address
+        if let existing = chatLockSync, existing.accountId == accountId {
+            existing.updateProfileAddress(address, client: client)
+            existing.attachClient(client)
+            return existing
+        }
+        #if os(macOS)
+            let isTemp = ProcessInfo.processInfo.arguments.contains("-DiguesTempStore")
+            let store =
+                isTemp
+                ? ChatLockSyncStore(
+                    accountId: accountId,
+                    profileAddress: address,
+                    client: client,
+                    defaults: defaults,
+                    localDirectory: FileManager.default.temporaryDirectory.appending(
+                        path: "digues-temp-\(getpid())/LockedChats"),
+                    cloudDirectoryProvider: { nil })
+                : ChatLockSyncStore(
+                    accountId: accountId,
+                    profileAddress: address,
+                    client: client,
+                    defaults: defaults)
+        #else
+            let store = ChatLockSyncStore(
+                accountId: accountId,
+                profileAddress: address,
+                client: client,
+                defaults: defaults)
+        #endif
+        store.onRemoteChatsLocked = { [weak self] chatIds in
+            guard let self else { return }
+            for chatId in chatIds {
+                self.clearDeliveredNotifications(accountId: accountId, chatId: chatId, includeFailedReplies: true)
+            }
+            self.onRemoteLockedChats?(accountId, chatIds)
+        }
+        chatLockSync = store
+        store.syncNow()
+        return store
+    }
 
     func handleNotificationTap(accountId: Int, chatId: Int, webxdc: PendingWebxdc? = nil) {
         onActivateForNotification?()

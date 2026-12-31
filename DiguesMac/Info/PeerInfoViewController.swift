@@ -7,6 +7,7 @@ final class PeerInfoViewController: NSViewController {
     let accountId: Int
     let chatId: Int
     private let session: CoreSession
+    private let model: AppModel?
     private let store: PeerInfoStore
     private var eventToken: UUID?
     private var storeLoop: ObservationLoop?
@@ -19,6 +20,7 @@ final class PeerInfoViewController: NSViewController {
     private var peer: PeerContact?
     private var selectedPane: PeerInfoPane?
     private var togglingLiveStatus = false
+    private var togglingLock = false
     private var hasPeerLiveStatusAnchor = false
 
     var onReady: (() -> Void)?
@@ -29,6 +31,7 @@ final class PeerInfoViewController: NSViewController {
     var onOpenChat: ((Int, Int?) -> Void)?
     var onOpenProfile: ((Int) -> Void)?
     var onChatLeft: (() -> Void)?
+    var onLockChanged: ((Bool) -> Void)?
 
     // Header
     private let headerView = NSView()
@@ -67,6 +70,19 @@ final class PeerInfoViewController: NSViewController {
     private let liveStatusDetail = NSTextField(wrappingLabelWithString: "")
     private let liveStatusSwitch = NSSwitch()
 
+    // Lock card (Lock Chat + While Locked notifications)
+    private let lockCard = PeerInfoCardView()
+    private let lockStack = NSStackView()
+    private let lockTitle = NSTextField(labelWithString: String(localized: "Lock Chat"))
+    private let lockDetail = NSTextField(
+        wrappingLabelWithString: String(localized: "Require Touch ID or your password to open this chat."))
+    private let lockSwitch = NSSwitch()
+    private let lockNotificationsSeparator = NSBox()
+    private let lockNotificationsRow = NSView()
+    private let lockNotificationsTitle = NSTextField(labelWithString: String(localized: "While Locked"))
+    private let lockNotificationsDetail = NSTextField(wrappingLabelWithString: "")
+    private let lockNotificationsPopup = NSPopUpButton()
+
     // Shared panes
     private let tabsContainer = NSStackView()
     private let singlePaneLabel = NSTextField(labelWithString: "")
@@ -74,12 +90,18 @@ final class PeerInfoViewController: NSViewController {
     private let paneStack = NSStackView()
     private var displayedPanes: [PeerInfoPane] = []
 
-    init(session: CoreSession, accountId: Int, chatId: Int) {
+    init(session: CoreSession, accountId: Int, chatId: Int, model: AppModel? = nil) {
         self.session = session
+        self.model = model
         self.accountId = accountId
         self.chatId = chatId
         self.store = PeerInfoStore(client: session.client, accountId: accountId, chatId: chatId)
         super.init(nibName: nil, bundle: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(lockPreferencesChanged), name: ChatLockPreferences.didChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(lockPreferencesChanged), name: UserDefaults.didChangeNotification,
+            object: NotificationPreferences.store)
         eventToken = session.macEvents.register { [weak self] event in
             guard let self else { return }
             self.store.handle(event)
@@ -98,6 +120,9 @@ final class PeerInfoViewController: NSViewController {
     required init?(coder: NSCoder) { nil }
 
     isolated deinit {
+        NotificationCenter.default.removeObserver(self, name: ChatLockPreferences.didChangeNotification, object: nil)
+        NotificationCenter.default.removeObserver(
+            self, name: UserDefaults.didChangeNotification, object: NotificationPreferences.store)
         if let eventToken { session.macEvents.unregister(eventToken) }
         storeLoop?.cancel()
         avatarLoop?.cancel()
@@ -307,6 +332,8 @@ final class PeerInfoViewController: NSViewController {
         settingsStack.addArrangedSubview(liveStatusRow)
         liveStatusRow.widthAnchor.constraint(equalTo: settingsStack.widthAnchor).isActive = true
 
+        buildLockCard()
+
         singlePaneLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         singlePaneLabel.textColor = .secondaryLabelColor
         singlePaneLabel.isHidden = true
@@ -330,8 +357,8 @@ final class PeerInfoViewController: NSViewController {
         paneStack.spacing = 0
 
         for view in [
-            avatarView, photoButton, titleBlock, actionsRow, errorLabel, infoCard, settingsCard, tabsContainer, paneStack,
-            management,
+            avatarView, photoButton, titleBlock, actionsRow, errorLabel, infoCard, settingsCard, lockCard, tabsContainer,
+            paneStack, management,
         ] as [NSView] {
             contentStack.addArrangedSubview(view)
         }
@@ -342,6 +369,7 @@ final class PeerInfoViewController: NSViewController {
             errorLabel.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             infoCard.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             settingsCard.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            lockCard.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             tabsContainer.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             paneStack.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
         ])
@@ -419,6 +447,7 @@ final class PeerInfoViewController: NSViewController {
         rebuildManagementActions(for: chat)
         rebuildInfoCard(for: chat)
         applyLiveStatusRow()
+        applyLockCard()
         applyStore()
     }
 
@@ -531,6 +560,165 @@ final class PeerInfoViewController: NSViewController {
             await PresenceStore.shared.setLiveStatusEnabled(
                 enabled, accountId: self.accountId, chatId: self.chatId, ephemeralTimer: timer, isAccepted: accepted)
         }
+    }
+
+    private func buildLockCard() {
+        lockStack.orientation = .vertical
+        lockStack.alignment = .leading
+        lockStack.spacing = 0
+        lockStack.detachesHiddenViews = true
+        lockStack.translatesAutoresizingMaskIntoConstraints = false
+        lockCard.addSubview(lockStack)
+        NSLayoutConstraint.activate([
+            lockStack.topAnchor.constraint(equalTo: lockCard.topAnchor),
+            lockStack.leadingAnchor.constraint(equalTo: lockCard.leadingAnchor),
+            lockStack.trailingAnchor.constraint(equalTo: lockCard.trailingAnchor),
+            lockStack.bottomAnchor.constraint(equalTo: lockCard.bottomAnchor),
+        ])
+
+        let toggleRow = NSView()
+        lockTitle.font = MacTypography.body
+        lockTitle.textColor = .labelColor
+        lockDetail.font = .systemFont(ofSize: 11)
+        lockDetail.textColor = .secondaryLabelColor
+        lockSwitch.controlSize = .small
+        lockSwitch.target = self
+        lockSwitch.action = #selector(lockSwitchChanged)
+        lockSwitch.setAccessibilityLabel(String(localized: "Lock Chat"))
+        for child in [lockTitle, lockDetail, lockSwitch] as [NSView] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            toggleRow.addSubview(child)
+        }
+        NSLayoutConstraint.activate([
+            lockTitle.topAnchor.constraint(equalTo: toggleRow.topAnchor, constant: 10),
+            lockTitle.leadingAnchor.constraint(equalTo: toggleRow.leadingAnchor, constant: 12),
+            lockTitle.trailingAnchor.constraint(lessThanOrEqualTo: lockSwitch.leadingAnchor, constant: -10),
+
+            lockDetail.topAnchor.constraint(equalTo: lockTitle.bottomAnchor, constant: 2),
+            lockDetail.leadingAnchor.constraint(equalTo: toggleRow.leadingAnchor, constant: 12),
+            lockDetail.trailingAnchor.constraint(lessThanOrEqualTo: lockSwitch.leadingAnchor, constant: -10),
+            lockDetail.bottomAnchor.constraint(equalTo: toggleRow.bottomAnchor, constant: -10),
+
+            lockSwitch.trailingAnchor.constraint(equalTo: toggleRow.trailingAnchor, constant: -12),
+            lockSwitch.centerYAnchor.constraint(equalTo: toggleRow.centerYAnchor),
+        ])
+
+        lockNotificationsSeparator.boxType = .separator
+        lockNotificationsSeparator.translatesAutoresizingMaskIntoConstraints = false
+
+        lockNotificationsTitle.font = MacTypography.body
+        lockNotificationsTitle.textColor = .labelColor
+        lockNotificationsDetail.font = .systemFont(ofSize: 11)
+        lockNotificationsDetail.textColor = .secondaryLabelColor
+        lockNotificationsPopup.controlSize = .small
+        lockNotificationsPopup.target = self
+        lockNotificationsPopup.action = #selector(lockNotificationsChanged)
+        lockNotificationsPopup.setAccessibilityLabel(String(localized: "While Locked"))
+        for child in [lockNotificationsTitle, lockNotificationsDetail, lockNotificationsPopup] as [NSView] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            lockNotificationsRow.addSubview(child)
+        }
+        NSLayoutConstraint.activate([
+            lockNotificationsTitle.topAnchor.constraint(equalTo: lockNotificationsRow.topAnchor, constant: 10),
+            lockNotificationsTitle.leadingAnchor.constraint(equalTo: lockNotificationsRow.leadingAnchor, constant: 12),
+            lockNotificationsTitle.trailingAnchor.constraint(
+                lessThanOrEqualTo: lockNotificationsPopup.leadingAnchor, constant: -10),
+
+            lockNotificationsDetail.topAnchor.constraint(equalTo: lockNotificationsTitle.bottomAnchor, constant: 2),
+            lockNotificationsDetail.leadingAnchor.constraint(equalTo: lockNotificationsRow.leadingAnchor, constant: 12),
+            lockNotificationsDetail.trailingAnchor.constraint(
+                lessThanOrEqualTo: lockNotificationsPopup.leadingAnchor, constant: -10),
+            lockNotificationsDetail.bottomAnchor.constraint(equalTo: lockNotificationsRow.bottomAnchor, constant: -10),
+
+            lockNotificationsPopup.trailingAnchor.constraint(equalTo: lockNotificationsRow.trailingAnchor, constant: -12),
+            lockNotificationsPopup.centerYAnchor.constraint(equalTo: lockNotificationsRow.centerYAnchor),
+        ])
+
+        lockStack.addArrangedSubview(toggleRow)
+        lockStack.addArrangedSubview(lockNotificationsSeparator)
+        lockStack.addArrangedSubview(lockNotificationsRow)
+        NSLayoutConstraint.activate([
+            toggleRow.widthAnchor.constraint(equalTo: lockStack.widthAnchor),
+            lockNotificationsSeparator.widthAnchor.constraint(equalTo: lockStack.widthAnchor),
+            lockNotificationsRow.widthAnchor.constraint(equalTo: lockStack.widthAnchor),
+        ])
+        applyLockCard()
+    }
+
+    private func applyLockCard() {
+        let isLocked = ChatLockPreferences.isLocked(accountId: accountId, chatId: chatId)
+        lockCard.isHidden = model == nil
+        lockSwitch.state = isLocked ? .on : .off
+        lockSwitch.isEnabled = !togglingLock
+        lockNotificationsSeparator.isHidden = !isLocked
+        lockNotificationsRow.isHidden = !isLocked
+        guard isLocked else { return }
+
+        let notificationsEnabled = NotificationPreferences.isEnabled()
+        let showsPreview = NotificationPreferences.showsPreview()
+        let defaultLevel = ChatLockPreferences.defaultNotificationLevel()
+        let currentOverride = ChatLockPreferences.notificationOverride(accountId: accountId, chatId: chatId)
+
+        lockNotificationsPopup.removeAllItems()
+        let defaultItem = NSMenuItem(
+            title: String(localized: "Default (\(defaultLevel.localizedTitle))"), action: nil, keyEquivalent: "")
+        defaultItem.representedObject = ""
+        lockNotificationsPopup.menu?.addItem(defaultItem)
+        for level in LockedChatNotificationLevel.allCases.reversed() {
+            let item = NSMenuItem(title: level.localizedTitle, action: nil, keyEquivalent: "")
+            item.representedObject = level.rawValue
+            lockNotificationsPopup.menu?.addItem(item)
+        }
+        if let currentOverride,
+            let idx = lockNotificationsPopup.itemArray.firstIndex(where: {
+                ($0.representedObject as? String) == currentOverride.rawValue
+            })
+        {
+            lockNotificationsPopup.selectItem(at: idx)
+        } else {
+            lockNotificationsPopup.selectItem(at: 0)
+        }
+        lockNotificationsPopup.isEnabled = notificationsEnabled && showsPreview
+        if !notificationsEnabled {
+            lockNotificationsDetail.stringValue = String(localized: "Notifications are off in Settings")
+        } else if !showsPreview {
+            lockNotificationsDetail.stringValue = String(localized: "Show Preview is off in Settings")
+        } else {
+            lockNotificationsDetail.stringValue = String(
+                localized: "To reply, open the chat with Touch ID or your password")
+        }
+    }
+
+    @objc nonisolated private func lockPreferencesChanged() {
+        Task { @MainActor [weak self] in self?.applyLockCard() }
+    }
+
+    @objc private func lockSwitchChanged() {
+        guard let model, !togglingLock else {
+            applyLockCard()
+            return
+        }
+        let targetLocked = lockSwitch.state == .on
+        togglingLock = true
+        lockSwitch.isEnabled = false
+        Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.togglingLock = false
+                self.applyLockCard()
+            }
+            if await model.setChatLocked(targetLocked, accountId: self.accountId, chatId: self.chatId) {
+                self.onLockChanged?(targetLocked)
+            }
+        }
+    }
+
+    @objc private func lockNotificationsChanged() {
+        guard let model else { return }
+        let raw = lockNotificationsPopup.selectedItem?.representedObject as? String ?? ""
+        let level = raw.isEmpty ? nil : LockedChatNotificationLevel(rawValue: raw)
+        model.setLockedChatNotificationOverride(level, accountId: accountId, chatId: chatId)
+        applyLockCard()
     }
 
     private func rebuildActionButtons(for chat: ChatInfo) {

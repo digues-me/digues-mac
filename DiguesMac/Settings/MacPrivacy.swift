@@ -4,15 +4,35 @@ import AppKit
 enum MacPrivacyCover {
     static let key = "hidesInAppSwitcher"
     private static var covers: [NSView] = []
+    /// `"accountId:chatId"` keys for locked chats currently open in the main window.
+    private static var openLockedChats: Set<String> = []
+
+    static var hasOpenLockedChat: Bool { !openLockedChats.isEmpty }
+
+    static func markLockedChatOpen(accountId: Int, chatId: Int) {
+        openLockedChats.insert(ChatLockPreferences.chatKey(accountId: accountId, chatId: chatId))
+    }
+
+    static func unmarkLockedChat(accountId: Int, chatId: Int) {
+        openLockedChats.remove(ChatLockPreferences.chatKey(accountId: accountId, chatId: chatId))
+    }
+
+    static func clearOpenLockedChats() {
+        openLockedChats.removeAll()
+    }
+
+    private static var shouldCover: Bool {
+        UserDefaults.standard.bool(forKey: key) || (hasOpenLockedChat && !DeviceOwner.isAuthenticating)
+    }
 
     static func show() {
-        guard UserDefaults.standard.bool(forKey: key), covers.isEmpty else { return }
+        guard shouldCover, covers.isEmpty else { return }
         for window in NSApp.windows where window.isVisible { cover(window) }
     }
 
     /// Covers a window that opens while the app is in the background, before it is ordered in.
     static func coverIfInactive(_ window: NSWindow) {
-        guard UserDefaults.standard.bool(forKey: key), !NSApp.isActive else { return }
+        guard shouldCover, !NSApp.isActive else { return }
         cover(window)
     }
 

@@ -79,7 +79,8 @@ final class SettingsDetailViewController: NSViewController {
         case .relays: page = RelaysSettingsViewController(model: model)
         case .appearance: page = AppearanceSettingsViewController()
         case .privacy: page = PrivacySettingsViewController(model: model)
-        case .notifications: page = NotificationsSettingsViewController(onBadgePreferenceChanged: onBadgePreferenceChanged)
+        case .notifications:
+            page = NotificationsSettingsViewController(model: model, onBadgePreferenceChanged: onBadgePreferenceChanged)
         case .about: page = AboutSettingsViewController()
         }
         self.section = section

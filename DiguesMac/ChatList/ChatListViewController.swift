@@ -116,6 +116,7 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
 
     /// Called when the user selects a chat row; the split view opens it in the chat pane.
     var onOpenChat: ((ChatListItem) -> Void)?
+    var onToggleLockChat: ((ChatListItem, Bool) -> Void)?
     var onDropFiles: ((ChatListItem, [ChatAttachmentSource]) -> Void)?
     /// The profile's own name, for our `/me` previews.
     var selfName: () -> String? = { nil }
@@ -199,6 +200,8 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
         NotificationCenter.default.addObserver(
             self, selector: #selector(linkPreferencesChanged), name: UserDefaults.didChangeNotification,
             object: UserDefaults.standard)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(lockedChatsChanged), name: ChatLockPreferences.didChangeNotification, object: nil)
         store.reload()
         store.refreshConnectivity()
     }
@@ -207,6 +210,7 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
 
     isolated deinit {
         NotificationCenter.default.removeObserver(self, name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
+        NotificationCenter.default.removeObserver(self, name: ChatLockPreferences.didChangeNotification, object: nil)
         if let eventToken { session.macEvents.unregister(eventToken) }
         for loop in loops { loop.cancel() }
         archivedLoop?.cancel()
@@ -216,6 +220,31 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
 
     @objc nonisolated private func linkPreferencesChanged() {
         Task { @MainActor [weak self] in self?.applyLinkFilterChange() }
+    }
+
+    @objc nonisolated private func lockedChatsChanged() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.search.restart()
+            guard self.isViewLoaded else { return }
+            if self.mode == .search {
+                self.searchRows.removeAll { row in
+                    if case .message(let hit) = row {
+                        return ChatLockPreferences.isLocked(accountId: self.accountId, chatId: hit.chat.id)
+                    }
+                    return false
+                }
+                self.tableView.reloadData()
+                self.scheduleSearchLoad()
+                return
+            }
+            let visible = self.tableView.rows(in: self.tableView.visibleRect)
+            guard visible.length > 0 else { return }
+            for index in visible.location..<(visible.location + visible.length) where self.rows.indices.contains(index) {
+                guard let cell = self.tableView.view(atColumn: 0, row: index, makeIfNecessary: false) else { continue }
+                self.configure(cell, self.rows[index])
+            }
+        }
     }
 
     private func applyLinkFilterChange() {
@@ -696,7 +725,8 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
             cell.configure(
                 item, accountId: activeStore.accountId, selfName: selfName(),
                 mediaPreview: activeStore.mediaPreview(for: item.id),
-                tags: current[item.id] ?? [])
+                tags: current[item.id] ?? [],
+                isLocked: ChatLockPreferences.isLocked(accountId: activeStore.accountId, chatId: item.id))
         }
     }
 
@@ -746,7 +776,8 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
             else { continue }
             cell.configure(
                 item, accountId: activeStore.accountId, selfName: selfName(), mediaPreview: previews[item.id],
-                tags: folders.tags(for: item))
+                tags: folders.tags(for: item),
+                isLocked: ChatLockPreferences.isLocked(accountId: activeStore.accountId, chatId: item.id))
         }
     }
 
@@ -819,7 +850,8 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
             let tags = mode == .main ? folders.tags(for: item) : []
             (cell as? ChatListCellView)?.configure(
                 item, accountId: activeStore.accountId, selfName: selfName(),
-                mediaPreview: activeStore.mediaPreview(for: item.id), tags: tags)
+                mediaPreview: activeStore.mediaPreview(for: item.id), tags: tags,
+                isLocked: ChatLockPreferences.isLocked(accountId: activeStore.accountId, chatId: item.id))
         case .archive(let unread, _):
             (cell as? ArchiveLinkCellView)?.configure(unread: unread)
             (cell as? ArchiveRowCellView)?.configure(unread: unread, top: store.archivedTop)
@@ -1329,7 +1361,8 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
             let cell =
                 tableView.makeView(withIdentifier: SearchPeerCellView.identifier, owner: nil) as? SearchPeerCellView
                 ?? SearchPeerCellView()
-            cell.configure(chat: item, subtitle: subtitle)
+            let isLocked = ChatLockPreferences.isLocked(accountId: accountId, chatId: item.id)
+            cell.configure(chat: item, subtitle: isLocked ? nil : subtitle)
             return cell
         case .chat(let item):
             let cell =
@@ -1746,6 +1779,12 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
                 }
             }
             menu.addItem(.separator())
+            let isLocked = ChatLockPreferences.isLocked(accountId: activeStore.accountId, chatId: item.id)
+            addMenuItem(
+                to: menu,
+                title: isLocked ? String(localized: "Unlock Chat") : String(localized: "Lock Chat"),
+                symbol: isLocked ? "lock.open" : "lock",
+                action: #selector(contextToggleLock))
             addMenuItem(
                 to: menu,
                 title: activeStore.archived ? String(localized: "Unarchive") : String(localized: "Archive"),
@@ -1885,6 +1924,12 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
     @objc private func contextRemoveFromFolder(_ sender: NSMenuItem) {
         guard let item = contextMenuItem, let id = sender.representedObject as? UUID else { return }
         folders.removeChat(item, from: id)
+    }
+
+    @objc private func contextToggleLock() {
+        guard let item = contextMenuItem else { return }
+        let locked = !ChatLockPreferences.isLocked(accountId: activeStore.accountId, chatId: item.id)
+        onToggleLockChat?(item, locked)
     }
 
     @objc private func contextToggleArchive() {

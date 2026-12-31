@@ -196,7 +196,7 @@ nonisolated enum NotificationPreferences {
 }
 
 /// How much detail a locked chat's notification reveals, ordered from most private to most detailed.
-nonisolated enum LockedChatNotificationLevel: String, CaseIterable, Comparable, Sendable {
+nonisolated enum LockedChatNotificationLevel: String, CaseIterable, Codable, Comparable, Sendable {
     case hidden
     case name
     case message
@@ -223,6 +223,8 @@ nonisolated enum LockedChatNotificationLevel: String, CaseIterable, Comparable, 
 /// Per-chat Face ID / passcode lock stored in the shared App Group defaults so the app and notification extension
 /// both enforce locked chat notification privacy.
 nonisolated enum ChatLockPreferences {
+    /// Posted on the default center whenever locked chats, default level, or overrides change.
+    static let didChangeNotification = Notification.Name("ChatLockPreferencesDidChange")
     /// Comma-separated `"accountId:chatId"` keys for chats locked behind Face ID or passcode.
     static let lockedChatsKey = "privacyLockedChats"
     /// Default notification level for locked chats (`hidden`, `name`, or `message`; missing means `name`).
@@ -276,6 +278,7 @@ nonisolated enum ChatLockPreferences {
 
     static func setDefaultNotificationLevel(_ level: LockedChatNotificationLevel, in defaults: UserDefaults = store) {
         defaults.set(level.rawValue, forKey: notificationLevelKey)
+        notifyChanged(in: defaults)
     }
 
     static func notificationOverrides(from raw: String) -> [String: LockedChatNotificationLevel] {
@@ -348,6 +351,7 @@ nonisolated enum ChatLockPreferences {
         } else {
             defaults.set(keys.sorted().joined(separator: ","), forKey: lockedChatsKey)
         }
+        notifyChanged(in: defaults)
     }
 
     private static func saveNotificationOverrides(
@@ -359,5 +363,11 @@ nonisolated enum ChatLockPreferences {
             let serialized = overrides.keys.sorted().map { "\($0):\(overrides[$0]!.rawValue)" }.joined(separator: ",")
             defaults.set(serialized, forKey: notificationOverridesKey)
         }
+        notifyChanged(in: defaults)
+    }
+
+    private static func notifyChanged(in defaults: UserDefaults) {
+        guard defaults === store else { return }
+        NotificationCenter.default.post(name: didChangeNotification, object: nil)
     }
 }

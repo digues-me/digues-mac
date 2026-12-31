@@ -25,6 +25,7 @@ final class MainSplitViewController: NSSplitViewController {
     private lazy var settingsPane = SettingsDetailViewController(model: model) { [weak self] in self?.onBadgeChange?() }
     var onBadgeChange: (() -> Void)?
     var onNavigate: (() -> Void)?
+    var onRelock: (() -> Void)?
     private var routeLoop: ObservationLoop?
     private var profileAddressLoop: ObservationLoop?
     private var lastProfileAddress: String?
@@ -40,6 +41,11 @@ final class MainSplitViewController: NSSplitViewController {
     private var chatCacheOrder: [Int] = []
     private var requestedId: Int?
     private var requestedMessage: Int?
+    /// Chat ID of the locked chat currently unlocked and displayed in the detail pane.
+    private var openLockedChatId: Int?
+    private var appObservers: [NSObjectProtocol] = []
+    private var workspaceObservers: [NSObjectProtocol] = []
+    private var distributedObservers: [NSObjectProtocol] = []
     var onShowInfo: ((Int) -> Void)? {
         didSet {
             if let chat = detailHost.currentChat { installInfo(in: chat) }
@@ -91,16 +97,25 @@ final class MainSplitViewController: NSSplitViewController {
         list.onExpand = sidebar.onExpand
         list.selfName = { [model, accountId] in model.profiles.name(of: accountId) }
         list.onOpenChat = { [weak self] item in self?.open(item) }
+        list.onToggleLockChat = { [weak self] item, targetLocked in
+            guard let self else { return }
+            Task { [weak self] in
+                guard let self else { return }
+                if await self.model.setChatLocked(targetLocked, accountId: self.accountId, chatId: item.id) {
+                    self.handleChatLockToggled(chatId: item.id, locked: targetLocked)
+                }
+            }
+        }
         list.onDropFiles = { [weak self] item, sources in
             guard let self else { return }
             open(item)
-            if let destination = loadingChat, destination.store.chatId == item.id, let opening {
-                Task { [weak self, weak destination] in
+            if let opening {
+                Task { [weak self] in
                     await opening.value
-                    guard let self, let destination, detailHost.currentChat === destination, requestedId == item.id else {
-                        return
-                    }
-                    destination.composer.stage(sources)
+                    guard let self, let current = detailHost.currentChat, current.store.chatId == item.id,
+                        requestedId == item.id
+                    else { return }
+                    current.composer.stage(sources)
                 }
             } else if let chat = detailHost.currentChat, chat.store.chatId == item.id {
                 chat.composer.stage(sources)
@@ -143,17 +158,106 @@ final class MainSplitViewController: NSSplitViewController {
             self.lastProfileAddress = address
             self.folders.updateProfileAddress(address)
             self.folders.syncNow()
+            let lockSync = self.model.ensureChatLockSync(accountId: self.accountId)
+            lockSync.syncNow()
         }
         folders.syncNow()
+        let lockSync = model.ensureChatLockSync(accountId: accountId)
+        lockSync.syncNow()
+        model.onRemoteLockedChats = { [weak self] remoteAccountId, chatIds in
+            guard let self, remoteAccountId == self.accountId else { return }
+            for chatId in chatIds { self.evictFromCache(chatId: chatId) }
+            self.relockOpenChatIfNeeded(onlyIfIn: Set(chatIds))
+        }
         if !Snapshot.isEnabled {
             list.whenLoaded { [weak self] in self?.prewarmTopChats() }
         }
         NotificationCenter.default.addObserver(
             self, selector: #selector(appDidBecomeActive), name: NSApplication.didBecomeActiveNotification, object: nil)
+        installRelockObservers()
     }
 
     @objc private func appDidBecomeActive() {
         folders.syncNow()
+        model.chatLockSync?.syncNow()
+    }
+
+    @objc private func windowWillClose(_ note: Notification) {
+        guard let win = note.object as? NSWindow, win === view.window else { return }
+        relockOpenChatIfNeeded()
+    }
+
+    private func installRelockObservers() {
+        let center = NotificationCenter.default
+        appObservers.append(
+            center.addObserver(forName: NSApplication.didHideNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.relockOpenChatIfNeeded() }
+            })
+        center.addObserver(self, selector: #selector(windowWillClose(_:)), name: NSWindow.willCloseNotification, object: nil)
+        workspaceObservers.append(
+            NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.relockOpenChatIfNeeded() }
+            })
+        distributedObservers.append(
+            DistributedNotificationCenter.default().addObserver(
+                forName: NSNotification.Name("com.apple.screenIsLocked"), object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.relockOpenChatIfNeeded() }
+            })
+    }
+
+    /// Closes any currently open or pending locked chat and evicts it from memory so re-opening requires authentication.
+    func relockOpenChatIfNeeded(onlyIfIn targets: Set<Int>? = nil) {
+        let pendingId = requestedId
+        let activeId = detailHost.currentChat?.store.chatId
+        let lockedIds = [openLockedChatId, activeId, pendingId].compactMap { id -> Int? in
+            guard let id else { return nil }
+            let isLocked = openLockedChatId == id || ChatLockPreferences.isLocked(accountId: accountId, chatId: id)
+            guard isLocked else { return nil }
+            if let targets, !targets.contains(id) { return nil }
+            return id
+        }
+        guard !lockedIds.isEmpty else { return }
+        opening?.cancel()
+        opening = nil
+        loadingChat?.abandonPreload()
+        loadingChat = nil
+        for chatId in Set(lockedIds) {
+            evictFromCache(chatId: chatId)
+            if requestedId == chatId {
+                requestedId = nil
+                requestedMessage = nil
+            }
+            if detailHost.currentChat?.store.chatId == chatId {
+                detailHost.setChat(nil)
+                list.clearSelection(ifChat: chatId)
+            }
+        }
+        openLockedChatId = nil
+        MacPrivacyCover.clearOpenLockedChats()
+        onRelock?()
+    }
+
+    func handleChatLockToggled(chatId: Int, locked: Bool) {
+        if locked {
+            evictFromCache(chatId: chatId)
+            if detailHost.currentChat?.store.chatId == chatId {
+                openLockedChatId = chatId
+                MacPrivacyCover.markLockedChatOpen(accountId: accountId, chatId: chatId)
+            }
+        } else {
+            if openLockedChatId == chatId { openLockedChatId = nil }
+            MacPrivacyCover.unmarkLockedChat(accountId: accountId, chatId: chatId)
+        }
+    }
+
+    private func evictFromCache(chatId: Int) {
+        if let cached = chatCache.removeValue(forKey: chatId) {
+            if cached !== detailHost.currentChat { cached.abandonPreload() }
+        }
+        chatCacheOrder.removeAll { $0 == chatId }
     }
 
     override func viewDidLayout() {
@@ -208,6 +312,7 @@ final class MainSplitViewController: NSSplitViewController {
 
     private func tabChanged(_ tab: SidebarTabBar.Tab) {
         onNavigate?()
+        if tab != .chats { relockOpenChatIfNeeded() }
         if tab == .settings {
             if settingsPane.section == nil { settingsPane.select(sidebar.settings.selection) }
             detailHost.show(settingsPane)
@@ -246,6 +351,7 @@ final class MainSplitViewController: NSSplitViewController {
 
     private func rememberChat(_ chat: ChatViewController) {
         let id = chat.store.chatId
+        guard !ChatLockPreferences.isLocked(accountId: accountId, chatId: id) else { return }
         chatCache[id] = chat
         chatCacheOrder.removeAll { $0 == id }
         chatCacheOrder.append(id)
@@ -281,7 +387,9 @@ final class MainSplitViewController: NSSplitViewController {
         guard prewarmTask == nil, !Snapshot.isEnabled else { return }
         let candidates: [ChatListItem] = Array(
             list.chatStore.rows.compactMap { row -> ChatListItem? in
-                guard case .chat(let item) = row else { return nil }
+                guard case .chat(let item) = row,
+                    !ChatLockPreferences.isLocked(accountId: accountId, chatId: item.id)
+                else { return nil }
                 return item
             }.prefix(Self.prewarmChatLimit))
         guard !candidates.isEmpty else { return }
@@ -318,38 +426,91 @@ final class MainSplitViewController: NSSplitViewController {
             return
         }
         guard requestedId != chatId || requestedMessage != messageId else { return }
+        let isLocked = ChatLockPreferences.isLocked(accountId: accountId, chatId: chatId)
+        let needsAuth = isLocked && openLockedChatId != chatId
         opening?.cancel()
         loadingChat?.stopObserving()
         loadingChat = nil
         requestedId = chatId
         requestedMessage = messageId
-        if let current = detailHost.currentChat, current.store.chatId == chatId {
+        if let current = detailHost.currentChat, current.store.chatId == chatId, !needsAuth {
             if let messageId { current.jump(to: messageId) }
             return
         }
-        if let cached = chatCache[chatId] {
-            let unread =
-                (item?.freshMessageCounter
-                    ?? list.chatStore.rows.compactMap(\.chat).first(where: { $0.id == chatId })?.freshMessageCounter
-                    ?? 0) > 0
-            cached.prepareForReattach(hasUnread: unread && messageId == nil)
-            rememberChat(cached)
-            detailHost.setChat(cached)
-            if let messageId { cached.jump(to: messageId) }
-            return
+        if !needsAuth {
+            if openLockedChatId != chatId {
+                openLockedChatId = nil
+                MacPrivacyCover.clearOpenLockedChats()
+            }
+            if let cached = chatCache[chatId] {
+                let unread =
+                    (item?.freshMessageCounter
+                        ?? list.chatStore.rows.compactMap(\.chat).first(where: { $0.id == chatId })?.freshMessageCounter
+                        ?? 0) > 0
+                cached.prepareForReattach(hasUnread: unread && messageId == nil)
+                rememberChat(cached)
+                detailHost.setChat(cached)
+                if let messageId { cached.jump(to: messageId) }
+                return
+            }
         }
-        let next = makeChatController(chatId: chatId, item: item, messageId: messageId)
-        loadingChat = next
         opening = Task { [weak self, detailHost] in
+            guard let self else { return }
+            if needsAuth {
+                do {
+                    try await DeviceOwner.confirm(String(localized: "Unlock this chat"))
+                } catch {
+                    if !NSApp.isActive { MacPrivacyCover.show() }
+                    guard !Task.isCancelled, self.requestedId == chatId else { return }
+                    let previousId = detailHost.currentChat?.store.chatId
+                    self.requestedId = previousId
+                    self.requestedMessage = nil
+                    if let previousId {
+                        self.list.selectChat(id: previousId, notify: false)
+                    } else {
+                        self.list.clearSelection(ifChat: chatId)
+                    }
+                    return
+                }
+                if !NSApp.isActive { MacPrivacyCover.show() }
+                guard !Task.isCancelled, self.requestedId == chatId,
+                    case .ready(self.accountId) = self.model.phase
+                else { return }
+            }
+            let next = self.makeChatController(chatId: chatId, item: item, messageId: messageId)
+            self.loadingChat = next
             await next.preload(in: detailHost.view.bounds.size)
-            guard !Task.isCancelled, let self, self.requestedId == chatId,
+            guard !Task.isCancelled, self.requestedId == chatId,
                 case .ready(self.accountId) = self.model.phase
             else {
                 next.abandonPreload()
                 return
             }
             self.loadingChat = nil
-            self.rememberChat(next)
+            let lockedAfter = ChatLockPreferences.isLocked(accountId: self.accountId, chatId: chatId)
+            // If a remote or concurrent lock arrived while preloading an unauthenticated open, abort instead of showing it.
+            if lockedAfter, !needsAuth, self.openLockedChatId != chatId {
+                next.abandonPreload()
+                let previousId = detailHost.currentChat?.store.chatId
+                self.requestedId = previousId
+                self.requestedMessage = nil
+                if let previousId {
+                    self.list.selectChat(id: previousId, notify: false)
+                } else {
+                    self.list.clearSelection(ifChat: chatId)
+                }
+                return
+            }
+            let lockedNow = isLocked || lockedAfter
+            if lockedNow {
+                self.openLockedChatId = chatId
+                MacPrivacyCover.markLockedChatOpen(accountId: self.accountId, chatId: chatId)
+                if !NSApp.isActive { MacPrivacyCover.show() }
+            } else {
+                self.openLockedChatId = nil
+                MacPrivacyCover.clearOpenLockedChats()
+                self.rememberChat(next)
+            }
             detailHost.setChat(next)
         }
     }
@@ -457,6 +618,11 @@ final class MainSplitViewController: NSSplitViewController {
 
     isolated deinit {
         NotificationCenter.default.removeObserver(self, name: NSApplication.didBecomeActiveNotification, object: nil)
+        NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: nil)
+        for observer in appObservers { NotificationCenter.default.removeObserver(observer) }
+        for observer in workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+        for observer in distributedObservers { DistributedNotificationCenter.default().removeObserver(observer) }
+        MacPrivacyCover.clearOpenLockedChats()
         if let eventToken { session.macEvents.unregister(eventToken) }
         opening?.cancel()
         prewarmTask?.cancel()

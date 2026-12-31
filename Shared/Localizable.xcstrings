@@ -287098,6 +287098,1042 @@
           }
         }
       }
+    },
+    "Keep locked chats and their notification settings in sync across your iPhone and Mac. Only hashed chat identifiers are stored in iCloud Drive.": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "حافظ على مزامنة المحادثات المقفلة وإعدادات إشعاراتها بين iPhone وMac. تُحفظ معرفات المحادثات المشفرة بتجزئة فقط في iCloud Drive."
+          }
+        },
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mantén els xats bloquejats i la seva configuració de notificacions sincronitzats entre l'iPhone i el Mac. A iCloud Drive només s'hi desen identificadors de xat amb resum criptogràfic."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Halte gesperrte Chats und ihre Mitteilungseinstellungen auf deinem iPhone und Mac synchron. In iCloud Drive werden nur gehashte Chat-Kennungen gespeichert."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mantén los chats bloqueados y sus ajustes de notificaciones sincronizados entre tu iPhone y tu Mac. En iCloud Drive solo se guardan identificadores de chat cifrados mediante hash."
+          }
+        },
+        "eu": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mantendu blokeatutako txatak eta haien jakinarazpen-ezarpenak sinkronizatuta iPhone eta Mac artean. iCloud Drive-n txaten identifikatzaile hasheatuak baino ez dira gordetzen."
+          }
+        },
+        "fa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "گفتگوهای قفل‌شده و تنظیمات اعلان آن‌ها را بین iPhone و Mac همگام نگه دارید. فقط شناسه‌های هش‌شدهٔ گفتگوها در iCloud Drive ذخیره می‌شوند."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Synchronisez vos discussions verrouillées et leurs réglages de notification entre votre iPhone et votre Mac. Seuls des identifiants hachés sont enregistrés dans iCloud Drive."
+          }
+        },
+        "gl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mantén as conversas bloqueadas e os seus axustes de notificacións sincronizados entre o teu iPhone e o teu Mac. En iCloud Drive só se gardan identificadores de conversa con hash."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "लॉक की गई चैट और उनकी सूचना सेटिंग्स को अपने iPhone और Mac पर सिंक रखें। iCloud Drive में केवल हैश किए गए चैट पहचानकर्ता सहेजे जाते हैं।"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jaga obrolan terkunci dan pengaturan notifikasinya tetap sinkron di iPhone dan Mac Anda. Hanya pengidentifikasi obrolan yang di-hash yang disimpan di iCloud Drive."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mantieni sincronizzate le chat bloccate e le relative impostazioni di notifica tra iPhone e Mac. Su iCloud Drive vengono salvati solo identificatori hash delle chat."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ロック中のチャットと通知設定を iPhone と Mac で同期します。iCloud Drive にはハッシュ化されたチャット識別子のみが保存されます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "잠긴 대화와 알림 설정을 iPhone과 Mac 간에 동기화합니다. iCloud Drive에는 해시 처리된 대화 식별자만 저장됩니다."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Houd vergrendelde chats en hun meldingsinstellingen gesynchroniseerd tussen je iPhone en Mac. In iCloud Drive worden alleen gehashte chat-ID's opgeslagen."
+          }
+        },
+        "oc": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mantengatz los chats blocats e lors paramètres de notificacions sincronizats entre vòstre iPhone e vòstre Mac. Sonque d'identificadors de chat hachats son enregistrats dins iCloud Drive."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Synchronizuj zablokowane czaty i ich ustawienia powiadomień między iPhone'em a Makiem. W iCloud Drive przechowywane są tylko zahaszowane identyfikatory czatów."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mantenha as conversas bloqueadas e as respetivas definições de notificações sincronizadas entre o iPhone e o Mac. Apenas identificadores de conversa com hash são guardados no iCloud Drive."
+          }
+        },
+        "ro": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Păstrează conversațiile blocate și configurările lor de notificări sincronizate între iPhone și Mac. În iCloud Drive sunt stocați doar identificatori hash ai conversațiilor."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Синхронизируйте заблокированные чаты и их настройки уведомлений между iPhone и Mac. В iCloud Drive хранятся только хешированные идентификаторы чатов."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kilitli sohbetleri ve bildirim ayarlarını iPhone ve Mac arasında eşzamanlı tutun. iCloud Drive'da yalnızca karma (hash) sohbet kimlikleri saklanır."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Синхронізуйте заблоковані чати та їхні налаштування сповіщень між iPhone і Mac. В iCloud Drive зберігаються лише хешовані ідентифікатори чатів."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Giữ các cuộc trò chuyện đã khóa và cài đặt thông báo của chúng luôn đồng bộ giữa iPhone và Mac. Chỉ các mã định danh đã băm mới được lưu trên iCloud Drive."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 iPhone 和 Mac 之间保持已锁定对话及其通知设置同步。iCloud 云盘中仅存储经过哈希处理的对话标识符。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 iPhone 與 Mac 之間同步已鎖定對話及其通知設定。iCloud Drive 只會儲存經雜湊處理的對話識別碼。"
+          }
+        }
+      }
+    },
+    "Locked chats are saved in iCloud Drive. Last synced %@.": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تُحفظ المحادثات المقفلة في iCloud Drive. آخر مزامنة: %@."
+          }
+        },
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Els xats bloquejats es desen a iCloud Drive. Última sincronització: %@."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gesperrte Chats werden in iCloud Drive gespeichert. Zuletzt synchronisiert: %@."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los chats bloqueados se guardan en iCloud Drive. Última sincronización: %@."
+          }
+        },
+        "eu": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blokeatutako txatak iCloud Drive-n gordetzen dira. Azken sinkronizazioa: %@."
+          }
+        },
+        "fa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "گفتگوهای قفل‌شده در iCloud Drive ذخیره می‌شوند. آخرین همگام‌سازی: %@."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les discussions verrouillées sont enregistrées dans iCloud Drive. Dernière synchronisation : %@."
+          }
+        },
+        "gl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "As conversas bloqueadas gárdanse en iCloud Drive. Última sincronización: %@."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "लॉक की गई चैट iCloud Drive में सहेजी जाती हैं। अंतिम सिंक %@।"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Obrolan terkunci disimpan di iCloud Drive. Terakhir disinkronkan %@."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le chat bloccate sono salvate su iCloud Drive. Ultima sincronizzazione: %@."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ロック中のチャットは iCloud Drive に保存されています。前回の同期：%@。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "잠긴 대화가 iCloud Drive에 저장됩니다. 마지막 동기화: %@."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vergrendelde chats worden opgeslagen in iCloud Drive. Laatst gesynchroniseerd %@."
+          }
+        },
+        "oc": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los chats blocats son enregistrats dins iCloud Drive. Darrièra sincronizacion : %@."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zablokowane czaty są zapisywane w iCloud Drive. Ostatnia synchronizacja: %@."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "As conversas bloqueadas são guardadas no iCloud Drive. Última sincronização: %@."
+          }
+        },
+        "ro": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conversațiile blocate sunt salvate în iCloud Drive. Ultima sincronizare: %@."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Заблокированные чаты сохраняются в iCloud Drive. Последняя синхронизация: %@."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kilitli sohbetler iCloud Drive'a kaydedilir. Son eşzamanlama: %@."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Заблоковані чати збережено в iCloud Drive. Остання синхронізація: %@."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cuộc trò chuyện đã khóa được lưu trên iCloud Drive. Đồng bộ lần cuối %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已锁定对话已保存在 iCloud 云盘中。上次同步：%@。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已鎖定對話已儲存於 iCloud Drive。上次同步：%@。"
+          }
+        }
+      }
+    },
+    "Locked chats are synced with iCloud Drive.": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "المحادثات المقفلة متزامنة مع iCloud Drive."
+          }
+        },
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Els xats bloquejats se sincronitzen amb iCloud Drive."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gesperrte Chats werden mit iCloud Drive synchronisiert."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los chats bloqueados se sincronizan con iCloud Drive."
+          }
+        },
+        "eu": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blokeatutako txatak iCloud Drive-rekin sinkronizatuta daude."
+          }
+        },
+        "fa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "گفتگوهای قفل‌شده با iCloud Drive همگام‌سازی می‌شوند."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les discussions verrouillées sont synchronisées avec iCloud Drive."
+          }
+        },
+        "gl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "As conversas bloqueadas sincronízanse con iCloud Drive."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "लॉक की गई चैट iCloud Drive के साथ सिंक हैं।"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Obrolan terkunci disinkronkan dengan iCloud Drive."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le chat bloccate sono sincronizzate con iCloud Drive."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ロック中のチャットは iCloud Drive と同期されています。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "잠긴 대화가 iCloud Drive와 동기화되었습니다."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vergrendelde chats worden gesynchroniseerd met iCloud Drive."
+          }
+        },
+        "oc": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los chats blocats son sincronizats amb iCloud Drive."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zablokowane czaty są synchronizowane z iCloud Drive."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "As conversas bloqueadas são sincronizadas com o iCloud Drive."
+          }
+        },
+        "ro": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conversațiile blocate sunt sincronizate cu iCloud Drive."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Заблокированные чаты синхронизированы с iCloud Drive."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kilitli sohbetler iCloud Drive ile eşzamanlanır."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Заблоковані чати синхронізовано з iCloud Drive."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cuộc trò chuyện đã khóa được đồng bộ với iCloud Drive."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已锁定对话已与 iCloud 云盘同步。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已鎖定對話已與 iCloud Drive 同步。"
+          }
+        }
+      }
+    },
+    "Require Touch ID or your password to open this chat.": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "طلب Touch ID أو كلمة المرور لفتح هذه المحادثة."
+          }
+        },
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Demana Touch ID o la contrasenya per obrir aquest xat."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zum Öffnen dieses Chats Touch ID oder dein Passwort anfordern."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solicita Touch ID o tu contraseña para abrir este chat."
+          }
+        },
+        "eu": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eskatu Touch ID edo pasahitza txat hau irekitzeko."
+          }
+        },
+        "fa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "برای باز کردن این گفتگو، Touch ID یا رمز عبور درخواست شود."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exiger Touch ID ou votre mot de passe pour ouvrir cette discussion."
+          }
+        },
+        "gl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solicita Touch ID ou o teu contrasinal para abrir esta conversa."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "इस चैट को खोलने के लिए Touch ID या पासवर्ड आवश्यक करें।"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Minta Touch ID atau kata sandi untuk membuka obrolan ini."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Richiedi Touch ID o la tua password per aprire questa chat."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このチャットを開くときに Touch ID またはパスワードを要求します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 대화를 열 때 Touch ID 또는 암호를 요구합니다."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vraag om Touch ID of je wachtwoord om deze chat te openen."
+          }
+        },
+        "oc": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Demandar Touch ID o vòstre senhal per dobrir aqueste chat."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wymagaj Touch ID lub hasła, aby otworzyć ten czat."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pedir Touch ID ou a sua palavra-passe para abrir esta conversa."
+          }
+        },
+        "ro": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solicită Touch ID sau parola pentru a deschide această conversație."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запрашивать Touch ID или пароль при открытии этого чата."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu sohbeti açmak için Touch ID veya parolanızı isteyin."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вимагати Touch ID або пароль для відкриття цього чату."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yêu cầu Touch ID hoặc mật khẩu để mở cuộc trò chuyện này."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开此对话时要求使用触控 ID 或密码。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開啟此對話時要求使用 Touch ID 或密碼。"
+          }
+        }
+      }
+    },
+    "Sync locked chats with iCloud Drive": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "مزامنة المحادثات المقفلة مع iCloud Drive"
+          }
+        },
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sincronitza els xats bloquejats amb iCloud Drive"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gesperrte Chats mit iCloud Drive synchronisieren"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sincronizar chats bloqueados con iCloud Drive"
+          }
+        },
+        "eu": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sinkronizatu blokeatutako txatak iCloud Drive-rekin"
+          }
+        },
+        "fa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "همگام‌سازی گفتگوهای قفل‌شده با iCloud Drive"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Synchroniser les discussions verrouillées avec iCloud Drive"
+          }
+        },
+        "gl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sincronizar conversas bloqueadas con iCloud Drive"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "लॉक की गई चैट iCloud Drive से सिंक करें"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sinkronkan obrolan terkunci dengan iCloud Drive"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sincronizza le chat bloccate con iCloud Drive"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ロック中のチャットを iCloud Drive と同期"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "잠긴 대화를 iCloud Drive와 동기화"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Synchroniseer vergrendelde chats met iCloud Drive"
+          }
+        },
+        "oc": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sincronizar los chats blocats amb iCloud Drive"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Synchronizuj zablokowane czaty z iCloud Drive"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sincronizar conversas bloqueadas com o iCloud Drive"
+          }
+        },
+        "ro": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sincronizează conversațiile blocate cu iCloud Drive"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Синхронизировать заблокированные чаты с iCloud Drive"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kilitli sohbetleri iCloud Drive ile eşzamanla"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Синхронізувати заблоковані чати з iCloud Drive"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đồng bộ cuộc trò chuyện đã khóa với iCloud Drive"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将已锁定对话与 iCloud 云盘同步"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "將已鎖定對話與 iCloud Drive 同步"
+          }
+        }
+      }
+    },
+    "Syncing locked chats with iCloud Drive…": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "جارٍ مزامنة المحادثات المقفلة مع iCloud Drive…"
+          }
+        },
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "S'estan sincronitzant els xats bloquejats amb iCloud Drive…"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gesperrte Chats werden mit iCloud Drive synchronisiert…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sincronizando chats bloqueados con iCloud Drive…"
+          }
+        },
+        "eu": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blokeatutako txatak iCloud Drive-rekin sinkronizatzen…"
+          }
+        },
+        "fa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "در حال همگام‌سازی گفتگوهای قفل‌شده با iCloud Drive…"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Synchronisation des discussions verrouillées avec iCloud Drive…"
+          }
+        },
+        "gl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sincronizando conversas bloqueadas con iCloud Drive…"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iCloud Drive के साथ लॉक की गई चैट सिंक हो रही हैं…"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Menyinkronkan obrolan terkunci dengan iCloud Drive…"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sincronizzazione delle chat bloccate con iCloud Drive…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ロック中のチャットを iCloud Drive と同期中…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iCloud Drive와 잠긴 대화 동기화 중…"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vergrendelde chats synchroniseren met iCloud Drive…"
+          }
+        },
+        "oc": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sincronizacion dels chats blocats amb iCloud Drive…"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Synchronizowanie zablokowanych czatów z iCloud Drive…"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A sincronizar conversas bloqueadas com o iCloud Drive…"
+          }
+        },
+        "ro": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se sincronizează conversațiile blocate cu iCloud Drive…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Синхронизация заблокированных чатов с iCloud Drive…"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kilitli sohbetler iCloud Drive ile eşzamanlanıyor…"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Синхронізація заблокованих чатів із iCloud Drive…"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đang đồng bộ cuộc trò chuyện đã khóa với iCloud Drive…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在与 iCloud 云盘同步已锁定对话…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在與 iCloud Drive 同步已鎖定對話…"
+          }
+        }
+      }
+    },
+    "To reply, open the chat with Touch ID or your password": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "للرد، افتح المحادثة باستخدام Touch ID أو كلمة المرور"
+          }
+        },
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Per respondre, obre el xat amb Touch ID o la contrasenya"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öffne den Chat zum Antworten mit Touch ID oder deinem Passwort"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Para responder, abre el chat con Touch ID o tu contraseña"
+          }
+        },
+        "eu": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Erantzuteko, ireki txata Touch ID edo pasahitzarekin"
+          }
+        },
+        "fa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "برای پاسخ دادن، گفتگو را با Touch ID یا رمز عبور باز کنید"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pour répondre, ouvrez la discussion avec Touch ID ou votre mot de passe"
+          }
+        },
+        "gl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Para responder, abre a conversa con Touch ID ou o teu contrasinal"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "जवाब देने के लिए Touch ID या अपने पासवर्ड से चैट खोलें"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Untuk membalas, buka obrolan dengan Touch ID atau kata sandi"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Per rispondere, apri la chat con Touch ID o la tua password"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "返信するには Touch ID またはパスワードでチャットを開いてください"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "답장하려면 Touch ID 또는 암호로 대화를 여세요"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open de chat met Touch ID of je wachtwoord om te antwoorden"
+          }
+        },
+        "oc": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Entà respóner, daurís eth chat damb Touch ID o eth tòn senhal"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aby odpowiedzieć, otwórz czat za pomocą Touch ID lub hasła"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Para responder, abra a conversa com Touch ID ou a sua palavra-passe"
+          }
+        },
+        "ro": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pentru a răspunde, deschide conversația cu Touch ID sau parola"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Чтобы ответить, откройте чат с помощью Touch ID или пароля"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yanıtlamak için sohbeti Touch ID veya parolanızla açın"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Щоб відповісти, відкрийте чат за допомогою Touch ID або пароля"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Để trả lời, hãy mở cuộc trò chuyện bằng Touch ID hoặc mật khẩu"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要回复，请使用触控 ID 或密码打开对话"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "若要回覆，請使用 Touch ID 或密碼開啟對話"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

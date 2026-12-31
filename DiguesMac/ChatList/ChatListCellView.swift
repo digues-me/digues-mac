@@ -61,6 +61,7 @@ final class ChatListCellView: NSTableCellView, SidebarThemedCell {
     private let deliveryStatus = DeliveryStatusView()
     private let date = NSTextField(labelWithString: "")
     private let sender = NSTextField(labelWithString: "")
+    private let lockIcon = NSImageView()
     private let preview = NSTextField(wrappingLabelWithString: "")
     let tagStrip = FolderTagStrip()
     private let mediaThumb = ChatListMediaThumbView()
@@ -68,12 +69,15 @@ final class ChatListCellView: NSTableCellView, SidebarThemedCell {
     private let pin = NSImageView()
     var menuForCell: ((ChatListCellView) -> NSMenu?)?
     private var item: ChatListItem?
+    private var isLocked = false
     private var mediaPreview: ChatListMediaPreview?
     private var selfName: String?
     private var tags: [ChatFolder] = []
     private var thumbTask: Task<Void, Never>?
     private static let thumbSide: CGFloat = 15
     private static let thumbGap: CGFloat = 5
+    private static let lockIconWidth: CGFloat = 12
+    private static let lockIconGap: CGFloat = 4
     var colors = SidebarColors.initial {
         didSet {
             deliveryStatus.colors = colors
@@ -111,12 +115,18 @@ final class ChatListCellView: NSTableCellView, SidebarThemedCell {
         muteIcon.symbolConfiguration = .init(pointSize: 10, weight: .regular)
         muteIcon.isHidden = true
 
+        lockIcon.image = NSImage(
+            systemSymbolName: "lock.fill", accessibilityDescription: String(localized: "Locked chat"))
+        lockIcon.symbolConfiguration = .init(pointSize: 11, weight: .medium)
+        lockIcon.isHidden = true
+
         pin.image = Self.pinImage
         pin.imageScaling = .scaleNone
 
         tagStrip.isHidden = true
         for view in [
-            avatar, title, deviceBadge, muteIcon, deliveryStatus, date, sender, preview, tagStrip, mediaThumb, badge, pin,
+            avatar, title, deviceBadge, muteIcon, deliveryStatus, date, sender, lockIcon, preview, tagStrip, mediaThumb, badge,
+            pin,
         ]
             as [NSView]
         {
@@ -151,11 +161,12 @@ final class ChatListCellView: NSTableCellView, SidebarThemedCell {
 
     func configure(
         _ item: ChatListItem, accountId: Int? = nil, selfName: String? = nil,
-        mediaPreview: ChatListMediaPreview? = nil, tags: [ChatFolder] = []
+        mediaPreview: ChatListMediaPreview? = nil, tags: [ChatFolder] = [], isLocked: Bool = false
     ) {
         self.item = item
+        self.isLocked = isLocked
         self.selfName = selfName
-        self.mediaPreview = mediaPreview
+        self.mediaPreview = isLocked ? nil : mediaPreview
         self.tags = tags
         tagStrip.tags = tags
         tagStrip.isHidden = tags.isEmpty
@@ -163,9 +174,11 @@ final class ChatListCellView: NSTableCellView, SidebarThemedCell {
         title.stringValue = item.name
         deviceBadge.isHidden = !item.isDeviceTalk
         muteIcon.isHidden = !item.isMuted
-        // Saved messages stay on this device. Drafts have no delivery time or receipt.
-        deliveryStatus.status = item.isSelfTalk || isDraft ? nil : MessageDeliveryStatus(coreState: item.summaryStatus)
-        date.stringValue = isDraft ? "" : item.lastUpdatedDate.map { ChatListDate.format($0) } ?? ""
+        lockIcon.isHidden = !isLocked
+        // Saved messages stay on this device. Drafts and locked chats show no delivery receipt.
+        deliveryStatus.status =
+            (isLocked || item.isSelfTalk || isDraft) ? nil : MessageDeliveryStatus(coreState: item.summaryStatus)
+        date.stringValue = (!isLocked && isDraft) ? "" : item.lastUpdatedDate.map { ChatListDate.format($0) } ?? ""
         badge.count = item.freshMessageCounter
         badge.isMuted = item.isMuted
         pin.isHidden = !item.isPinned || item.freshMessageCounter > 0
@@ -175,7 +188,7 @@ final class ChatListCellView: NSTableCellView, SidebarThemedCell {
     }
 
     private var showsMediaThumb: Bool {
-        mediaPreview != nil && !isDraft && actionPreview == nil
+        !isLocked && mediaPreview != nil && !isDraft && actionPreview == nil
     }
 
     private func updateMediaThumb() {
@@ -237,16 +250,17 @@ final class ChatListCellView: NSTableCellView, SidebarThemedCell {
         date.textColor = isSelected ? colors.selectedText : colors.rowText
         deviceBadge.contentTintColor = isSelected ? colors.selectedText : colors.accent
         muteIcon.contentTintColor = isSelected ? colors.selectedText.withAlphaComponent(0.75) : colors.icon
+        lockIcon.contentTintColor = isSelected ? colors.selectedText : colors.rowText
         pin.contentTintColor = isSelected ? colors.selectedText : colors.pin
         deliveryStatus.isSelected = isSelected
         badge.isSelected = isSelected
         tagStrip.isSelected = isSelected
         let hasTags = !tags.isEmpty
-        let showsSeparateSender = senderOnOwnLine && !hasTags
+        let showsSeparateSender = !isLocked && senderOnOwnLine && !hasTags
         sender.stringValue = showsSeparateSender ? item?.summaryText1 ?? "" : ""
         sender.textColor = isSelected ? colors.selectedText : colors.title
         sender.isHidden = !showsSeparateSender
-        preview.maximumNumberOfLines = (showsSeparateSender || hasTags) ? 1 : 2
+        preview.maximumNumberOfLines = (isLocked || showsSeparateSender || hasTags) ? 1 : 2
         preview.attributedStringValue = previewText
         mediaThumb.setPlaceholderColor(
             isSelected ? colors.selectedText.withAlphaComponent(0.2) : colors.rowText.withAlphaComponent(0.16))
@@ -279,6 +293,11 @@ final class ChatListCellView: NSTableCellView, SidebarThemedCell {
     private var previewText: NSAttributedString {
         let body = isSelected ? colors.selectedText : colors.rowText
         guard let item else { return NSAttributedString() }
+        if isLocked {
+            return NSAttributedString(
+                string: String(localized: "Locked chat"),
+                attributes: [.font: MacTypography.chatListPreview, .foregroundColor: body])
+        }
         if let actionPreview {
             let font = NSFontManager.shared.convert(MacTypography.chatListPreview, toHaveTrait: .italicFontMask)
             return NSAttributedString(string: actionPreview, attributes: [.font: font, .foregroundColor: body])
@@ -365,7 +384,17 @@ final class ChatListCellView: NSTableCellView, SidebarThemedCell {
         let trailing = badge.isHidden ? (pin.isHidden ? 0 : 22) : badgeSize.width + 6
         let previewWidth = max(0, right - trailing - textX)
         let previewMinY: CGFloat
-        if !tags.isEmpty {
+        if isLocked {
+            let lockY: CGFloat = 30
+            lockIcon.frame = flipFrameForRTL(CGRect(x: textX, y: lockY, width: Self.lockIconWidth, height: 14))
+            let lockedTextX = textX + Self.lockIconWidth + Self.lockIconGap
+            let lockedWidth = max(0, right - trailing - lockedTextX)
+            preview.frame = flipFrameForRTL(CGRect(x: lockedTextX, y: 29, width: lockedWidth, height: 17))
+            if !tags.isEmpty {
+                tagStrip.frame = flipFrameForRTL(CGRect(x: textX, y: 48, width: previewWidth, height: 15))
+            }
+            previewMinY = 29
+        } else if !tags.isEmpty {
             preview.frame = flipFrameForRTL(CGRect(x: textX, y: 29, width: previewWidth, height: 17))
             tagStrip.frame = flipFrameForRTL(CGRect(x: textX, y: 48, width: previewWidth, height: 15))
             previewMinY = 29

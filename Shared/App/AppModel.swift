@@ -14,7 +14,10 @@ final class AppModel {
 
     private(set) var phase: Phase = .starting {
         didSet {
-            if case .ready(let accountId) = phase { screens.select(accountId: accountId) }
+            if case .ready(let accountId) = phase {
+                screens.select(accountId: accountId)
+                _ = ensureChatLockSync(accountId: accountId)
+            }
             TrackingFilterStore.shared.accountChanged(model: self)
         }
     }
@@ -47,6 +50,10 @@ final class AppModel {
     private(set) var openChatSequence = 0
     /// Called on macOS when a clicked notification needs the main window brought forward.
     @ObservationIgnored var onActivateForNotification: (() -> Void)?
+    /// Called when an iCloud sync pull locks chats in `accountId` so open UI can re-lock them.
+    @ObservationIgnored var onRemoteLockedChats: ((Int, [Int]) -> Void)?
+    /// Per-profile iCloud sync store for locked chats and locked-chat notification settings.
+    var chatLockSync: ChatLockSyncStore?
     /// One profile operation at a time: setup, switching and removal all move core's selected account.
     private(set) var isSettingUp = false
     /// Account currently running an iCloud Backup through `backUpToICloud(accountId:)`.
@@ -82,7 +89,7 @@ final class AppModel {
     let calls = CallManager()
     /// Set up at init, so a tap that cold-launches the app still reaches it.
     private let notificationTaps = NotificationTaps()
-    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored let defaults: UserDefaults
     private let withAccountRemoval: @MainActor (Int, () async throws -> Void) async throws -> Void
     private let beforeAccountRemoval: @MainActor (any CoreClient, Int) async -> Void
 
@@ -629,6 +636,8 @@ final class AppModel {
         screens.forget(accountId: accountId, files: blobs.map { URL(filePath: $0) }, in: defaults)
         ChatListStore.forget(accountId: accountId, in: defaults)
         ChatFolderStore.forget(accountId: accountId, in: defaults)
+        ChatLockSyncStore.forget(accountId: accountId, in: defaults)
+        if chatLockSync?.accountId == accountId { chatLockSync = nil }
         await ChatStore.forgetDrafts(accountId: accountId, in: defaults)
         LinkPreviewStore.forget(accountId: accountId, in: defaults)
         ViewOnceReaper.shared.clearAccount(accountId: accountId)
