@@ -76,8 +76,11 @@ import Observation
     @ObservationIgnored private var joinedHumanChats: Set<ChatKey> = []
     @ObservationIgnored private var bindingsByMessage: [WebxdcStore.Key: ChannelBinding] = [:]
     @ObservationIgnored private var anchorMsgIdByChat: [ChatKey: Int] = [:]
+    @ObservationIgnored private var lastScannedBotMediaId: [ChatKey: Int] = [:]
     @ObservationIgnored private var advertisedAtByMessage: [WebxdcStore.Key: Date] = [:]
     @ObservationIgnored private var secondAdvertiseTasks: [WebxdcStore.Key: Task<Void, Never>] = [:]
+    @ObservationIgnored private var capabilitiesRefreshTasks: [ChatKey: Task<Void, Never>] = [:]
+    @ObservationIgnored private var lastCapabilitiesAtByChat: [ChatKey: Date] = [:]
     @ObservationIgnored private var lastFrameAtByChat: [ChatKey: Date] = [:]
     @ObservationIgnored private var avatarIngestTasks: [ChatKey: Task<Void, Never>] = [:]
     @ObservationIgnored private var requestedDownloads: Set<WebxdcStore.Key> = []
@@ -162,11 +165,15 @@ import Observation
         requestedDownloads = requestedDownloads.filter { $0.accountId != accountId }
         for (key, task) in secondAdvertiseTasks where key.accountId == accountId { task.cancel() }
         secondAdvertiseTasks = secondAdvertiseTasks.filter { $0.key.accountId != accountId }
+        for (key, task) in capabilitiesRefreshTasks where key.accountId == accountId { task.cancel() }
+        capabilitiesRefreshTasks = capabilitiesRefreshTasks.filter { $0.key.accountId != accountId }
+        lastCapabilitiesAtByChat = lastCapabilitiesAtByChat.filter { $0.key.accountId != accountId }
         syncCoalescers = syncCoalescers.filter { $0.key.accountId != accountId }
         activeChatIds = activeChatIds.filter { $0.accountId != accountId }
         joinedHumanChats = joinedHumanChats.filter { $0.accountId != accountId }
         bindingsByMessage = bindingsByMessage.filter { $0.key.accountId != accountId }
         anchorMsgIdByChat = anchorMsgIdByChat.filter { $0.key.accountId != accountId }
+        lastScannedBotMediaId = lastScannedBotMediaId.filter { $0.key.accountId != accountId }
         advertisedAtByMessage = advertisedAtByMessage.filter { $0.key.accountId != accountId }
         lastFrameAtByChat = lastFrameAtByChat.filter { $0.key.accountId != accountId }
         selfTagByAccount.removeValue(forKey: accountId)
@@ -215,11 +222,23 @@ import Observation
                 self.activeChatIds.contains(chatKey)
             else { return }
 
-            // Scan newest-first in batches so an old dedicated `.presence.xdc` anchor is never lost behind ask cards.
+            let newestMediaId = mediaIds.last
+            if let newestMediaId,
+                self.lastScannedBotMediaId[chatKey] == newestMediaId,
+                let knownAnchor = self.anchorMsgIdByChat[chatKey]
+            {
+                await self.bindAndAdvertise(
+                    chatKey: chatKey, messageId: knownAnchor, isBot: isBot, isGroup: isGroup, force: false)
+                return
+            }
+
+            // Scan newest-first in batches so an old dedicated `.presence.xdc` anchor or `.avatar.xdc` pack is never
+            // lost behind ask/task cards. Only cache `lastScannedBotMediaId` when every scanned item was downloaded.
             let orderedIds = Array(mediaIds.reversed())
-            var presenceAnchorId: Int?
+            var presenceAnchorId: Int? = self.anchorMsgIdByChat[chatKey]
             var avatarCandidates: [ChatMessage] = []
             var foundAnyNative = false
+            var sawUndownloaded = false
 
             var offset = 0
             while offset < orderedIds.count && (presenceAnchorId == nil || avatarCandidates.isEmpty) {
@@ -232,6 +251,10 @@ import Observation
 
                 for id in batch {
                     guard case .message(let message) = byId[id], !message.isOutgoing else { continue }
+                    if (message.downloadState ?? "Done") != "Done" || message.file == nil {
+                        sawUndownloaded = true
+                        continue
+                    }
                     let resolved = await WebxdcNativeStore.shared.load(
                         accountId: accountId, messageId: message.id, file: message.file)
                     guard self.activeChatIds.contains(chatKey) else { return }
@@ -243,6 +266,9 @@ import Observation
                         avatarCandidates.append(message)
                     }
                 }
+            }
+            if let newestMediaId, !sawUndownloaded {
+                self.lastScannedBotMediaId[chatKey] = newestMediaId
             }
 
             if foundAnyNative {
@@ -544,14 +570,24 @@ import Observation
         }
     }
 
-    /// Suspends every joined human channel and waits for queued `away` + `leave` ops to finish before `stop_io`.
-    func suspendAllAndWait() async {
+    /// Suspends every joined human channel and waits up to `timeout` for queued `away` + `leave` ops before `stop_io`.
+    func suspendAllAndWait(timeout: Duration = .seconds(5)) async {
         if !joinedHumanChats.isEmpty {
             suspendAll()
         }
         let pendingOps = Array(opsByChat.values)
-        for op in pendingOps {
-            await op.value
+        guard !pendingOps.isEmpty else { return }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                for op in pendingOps {
+                    await op.value
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(for: timeout)
+            }
+            await group.next()
+            group.cancelAll()
         }
     }
 
@@ -617,6 +653,9 @@ import Observation
         lastPublishedByChat.removeValue(forKey: chatKey)
 
         let anchorId = anchorMsgIdByChat.removeValue(forKey: chatKey)
+        lastScannedBotMediaId.removeValue(forKey: chatKey)
+        capabilitiesRefreshTasks.removeValue(forKey: chatKey)?.cancel()
+        lastCapabilitiesAtByChat.removeValue(forKey: chatKey)
         if let anchorId {
             let msgKey = WebxdcStore.Key(accountId: accountId, messageId: anchorId)
             bindingsByMessage.removeValue(forKey: msgKey)
@@ -740,21 +779,17 @@ import Observation
         await opsByChat[chatKey]?.value
     }
 
-    /// On foreground / IO restart (or per-account reconnect), core destroyed Iroh and generated a new Node ID;
-    /// clear cached advertisements and immediately rejoin affected visible chats.
-    func handleNetworkRestarted(accountIds: Set<Int>? = nil) {
-        if let accountIds {
-            advertisedAtByMessage = advertisedAtByMessage.filter { !accountIds.contains($0.key.accountId) }
-            for (key, task) in secondAdvertiseTasks where accountIds.contains(key.accountId) { task.cancel() }
-            secondAdvertiseTasks = secondAdvertiseTasks.filter { !accountIds.contains($0.key.accountId) }
-        } else {
-            advertisedAtByMessage.removeAll()
-            for task in secondAdvertiseTasks.values { task.cancel() }
-            secondAdvertiseTasks.removeAll()
-        }
+    /// On iOS foreground / IO restart, core destroyed Iroh and generated a new Node ID; clear cached advertisements
+    /// and immediately rejoin every currently visible chat.
+    func handleNetworkRestarted() {
+        advertisedAtByMessage.removeAll()
+        for task in secondAdvertiseTasks.values { task.cancel() }
+        secondAdvertiseTasks.removeAll()
+        for task in capabilitiesRefreshTasks.values { task.cancel() }
+        capabilitiesRefreshTasks.removeAll()
+        lastCapabilitiesAtByChat.removeAll()
 
         let visibleBindings = activeChatIds.compactMap { chatKey -> (ChatKey, Int, ChannelBinding)? in
-            if let accountIds, !accountIds.contains(chatKey.accountId) { return nil }
             guard let anchorId = anchorMsgIdByChat[chatKey],
                 let binding = bindingsByMessage[WebxdcStore.Key(accountId: chatKey.accountId, messageId: anchorId)]
             else { return nil }
@@ -888,14 +923,10 @@ import Observation
     private func bindHumanAnchor(chatKey: ChatKey, messageId: Int, force: Bool, generation: UInt64) async {
         guard isAppForeground, backgroundGeneration == generation else { return }
         joinedHumanChats.insert(chatKey)
-        let advertised = await bindAndAdvertise(
-            chatKey: chatKey, messageId: messageId, isBot: false, isGroup: false, force: force)
-        guard advertised, isAppForeground, backgroundGeneration == generation,
+        await bindAndAdvertise(chatKey: chatKey, messageId: messageId, isBot: false, isGroup: false, force: force)
+        guard isAppForeground, backgroundGeneration == generation,
             joinedHumanChats.contains(chatKey), anchorMsgIdByChat[chatKey] == messageId
-        else {
-            joinedHumanChats.remove(chatKey)
-            return
-        }
+        else { return }
         startOnlineHeartbeat(chatKey: chatKey, anchorId: messageId)
     }
 
@@ -971,18 +1002,17 @@ import Observation
         }
     }
 
-    @discardableResult
     private func bindAndAdvertise(
         chatKey: ChatKey, messageId: Int, isBot: Bool, isGroup: Bool, force: Bool
-    ) async -> Bool {
-        guard let client, activeChatIds.contains(chatKey) else { return false }
+    ) async {
+        guard let client, activeChatIds.contains(chatKey) else { return }
         if let oldId = anchorMsgIdByChat[chatKey], oldId != messageId {
             let oldKey = WebxdcStore.Key(accountId: chatKey.accountId, messageId: oldId)
             bindingsByMessage.removeValue(forKey: oldKey)
             advertisedAtByMessage.removeValue(forKey: oldKey)
             secondAdvertiseTasks.removeValue(forKey: oldKey)?.cancel()
             _ = try? await client.request("leave_webxdc_realtime", [chatKey.accountId, oldId], as: CoreNull.self)
-            guard activeChatIds.contains(chatKey) else { return false }
+            guard activeChatIds.contains(chatKey) else { return }
         }
 
         let msgKey = WebxdcStore.Key(accountId: chatKey.accountId, messageId: messageId)
@@ -991,20 +1021,20 @@ import Observation
 
         let currentTime = now()
         if !force, let last = advertisedAtByMessage[msgKey], currentTime.timeIntervalSince(last) < 60 {
-            return true
+            return
         }
 
         do {
             _ = try await client.request(
                 "send_webxdc_realtime_advertisement", [chatKey.accountId, messageId], as: CoreNull.self)
-            guard activeChatIds.contains(chatKey), anchorMsgIdByChat[chatKey] == messageId else { return false }
+            guard activeChatIds.contains(chatKey), anchorMsgIdByChat[chatKey] == messageId else { return }
             advertisedAtByMessage[msgKey] = now()
-        } catch {
-            if anchorMsgIdByChat[chatKey] == messageId {
-                anchorMsgIdByChat.removeValue(forKey: chatKey)
-                bindingsByMessage.removeValue(forKey: msgKey)
+            if isBot && !isGroup {
+                enqueueCapabilities(chatKey: chatKey, anchorId: messageId)
+                scheduleCapabilitiesRefresh(chatKey: chatKey, anchorId: messageId)
             }
-            return false
+        } catch {
+            return
         }
 
         // Core's `get_node_addr` can read `home_relay == None` right after Iroh boots; send one follow-up
@@ -1025,11 +1055,13 @@ import Observation
                     self.anchorMsgIdByChat[chatKey] == messageId
                 else { return }
                 self.advertisedAtByMessage[msgKey] = self.now()
+                if isBot && !isGroup {
+                    self.enqueueCapabilities(chatKey: chatKey, anchorId: messageId)
+                }
             } catch {
                 // Keep the previous timestamp so a later sync can retry.
             }
         }
-        return true
     }
 
     private func enqueue(chatKey: ChatKey, _ op: @escaping @MainActor () async -> Void) {
@@ -1124,6 +1156,60 @@ import Observation
             "send_webxdc_realtime_data", [chatKey.accountId, anchorId, Array(frame)], as: CoreNull.self)
     }
 
+    /// Enqueues a `capabilities` v1 control frame on the chat's serial op queue so sequence numbers stay ordered.
+    private func enqueueCapabilities(chatKey: ChatKey, anchorId: Int) {
+        lastCapabilitiesAtByChat[chatKey] = now()
+        enqueue(chatKey: chatKey) { [weak self] in
+            guard let self, let client = self.client,
+                self.activeChatIds.contains(chatKey),
+                self.anchorMsgIdByChat[chatKey] == anchorId
+            else { return }
+            await self.sendCapabilitiesNow(client: client, chatKey: chatKey, anchorId: anchorId)
+        }
+    }
+
+    /// Periodically refreshes `capabilities` v1 (every 180s, inside the 300s TTL) while a 1:1 bot chat stays open.
+    private func scheduleCapabilitiesRefresh(chatKey: ChatKey, anchorId: Int) {
+        capabilitiesRefreshTasks[chatKey]?.cancel()
+        capabilitiesRefreshTasks[chatKey] = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(180)) } catch { return }
+                guard let self, !Task.isCancelled,
+                    self.activeChatIds.contains(chatKey),
+                    self.anchorMsgIdByChat[chatKey] == anchorId
+                else { return }
+                self.enqueueCapabilities(chatKey: chatKey, anchorId: anchorId)
+            }
+        }
+    }
+
+    /// Advertises advisory native control support over the 1:1 bot's `.presence.xdc` realtime topic.
+    private func sendCapabilitiesNow(
+        client: any CoreClient, chatKey: ChatKey, anchorId: Int
+    ) async {
+        struct CapabilitiesPayload: Encodable {
+            let v: Int
+            let t: String
+            let controls: [String: [Int]]
+            let ttlMs: Int
+        }
+        let sid = sidByChat[chatKey] ?? Self.randomSidHex()
+        sidByChat[chatKey] = sid
+        let seq = seqByChat[chatKey] ?? 0
+        seqByChat[chatKey] = seq &+ 1
+        let payload = CapabilitiesPayload(
+            v: 1,
+            t: "capabilities",
+            controls: WebxdcNativeType.advertisedControls,
+            ttlMs: 300_000
+        )
+        guard let body = try? JSONEncoder().encode(payload),
+            let frame = WebxdcRealtimeFrame.encodeControl(sidHex: sid, seq: seq, body: body)
+        else { return }
+        _ = try? await client.request(
+            "send_webxdc_realtime_data", [chatKey.accountId, anchorId, Array(frame)], as: CoreNull.self)
+    }
+
     private nonisolated static func randomSidHex() -> String {
         var bytes = [UInt8](repeating: 0, count: 16)
         for index in bytes.indices {
@@ -1163,7 +1249,8 @@ import Observation
                         "send_webxdc_realtime_advertisement", [event.contextId, messageId], as: CoreNull.self)
                 }
             }
-            // Iroh does not replay broadcasts; immediately re-publish online + active local human activity.
+            // Iroh does not replay broadcasts; immediately re-publish online + active local human activity,
+            // or re-advertise capabilities to a reconnected 1:1 bot (throttled to 10s).
             if !binding.isBot {
                 enqueueOnline(chatKey: binding.chatKey, anchorId: messageId, isActive: true)
                 if let local = localActivityByChat[binding.chatKey] {
@@ -1172,6 +1259,11 @@ import Observation
                     } else {
                         localActivityByChat.removeValue(forKey: binding.chatKey)
                     }
+                }
+            } else if !binding.isGroup {
+                let lastCap = lastCapabilitiesAtByChat[binding.chatKey]
+                if lastCap.map({ currentTime.timeIntervalSince($0) >= 10 }) ?? true {
+                    enqueueCapabilities(chatKey: binding.chatKey, anchorId: messageId)
                 }
             }
             return

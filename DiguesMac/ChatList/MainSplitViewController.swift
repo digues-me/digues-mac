@@ -600,10 +600,14 @@ final class MainSplitViewController: NSSplitViewController {
             target = parent
         }
         guard target.chatId == chatId, target.viewType == "Webxdc" else { return nil }
+        let fullChat = try? await session.client.request(
+            "get_full_chat_by_id", [accountId, chatId], as: ChatInfo.self)
+        let isSingleChat = fullChat?.chatType == "Single"
+        let isTwoMemberGroup =
+            fullChat?.chatType == "Group" && fullChat?.isSelfTalk != true && fullChat?.isDeviceChat != true
+            && (fullChat?.contactIds.map { $0.count == 2 && $0.contains(1) } ?? false)
         let isOneToOneBot: Bool
-        if !target.isOutgoing,
-            let chatInfo = try? await session.client.getBasicChatInfo(accountId: accountId, chatId: chatId),
-            chatInfo.chatType == "Single",
+        if !target.isOutgoing, isSingleChat || isTwoMemberGroup,
             let sender = try? await session.client.request(
                 "get_contact", [accountId, target.fromId], as: PeerContact.self)
         {
@@ -612,7 +616,8 @@ final class MainSplitViewController: NSSplitViewController {
             isOneToOneBot = false
         }
         let destination = await WebxdcRouting.destination(
-            for: target, accountId: accountId, href: href, isOneToOneBotChat: isOneToOneBot, client: session.client)
+            for: target, accountId: accountId, href: href, isOneToOneBotChat: isOneToOneBot,
+            isSingleChat: isSingleChat, client: session.client)
         return ResolvedPendingWebxdc(message: target, isOneToOneBot: isOneToOneBot, destination: destination)
     }
 

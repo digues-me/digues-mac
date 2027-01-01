@@ -1064,9 +1064,25 @@ final class PeerInfoViewController: NSViewController {
                 [weak self] in
                 guard let self else { return }
                 if message.viewType == "Webxdc" {
-                    let isOneToOneBot = chat?.chatType == "Single" && peer?.isBot == true
+                    let isOneToOneBot: Bool = {
+                        guard let chat, !chat.isSelfTalk, !chat.isDeviceChat, !message.isOutgoing else { return false }
+                        if chat.chatType == "Single" { return peer?.isBot == true }
+                        if chat.chatType == "Group",
+                            let ids = chat.contactIds, ids.count == 2, ids.contains(1),
+                            store.members.count == 2, Set(store.members.map(\.id)) == Set(ids),
+                            let bot = store.members.first(where: \.isBot),
+                            store.members.filter(\.isBot).count == 1
+                        {
+                            return message.fromId == bot.id
+                        }
+                        return false
+                    }()
                     WebxdcWindow.open(
-                        session: session, accountId: accountId, message: message, isOneToOneBotChat: isOneToOneBot)
+                        session: session, accountId: accountId, message: message, isOneToOneBotChat: isOneToOneBot,
+                        onScrollToMessage: { [weak self] msgId in
+                            guard let self else { return }
+                            self.onOpenChat?(self.chatId, msgId)
+                        })
                 } else {
                     openFileMessage(message)
                 }

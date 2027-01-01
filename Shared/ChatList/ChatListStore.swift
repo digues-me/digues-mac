@@ -44,6 +44,7 @@ final class ChatListStore {
         }
     }
     private(set) var directContacts: [Int: Int] = [:]
+    private var checkedDirectContactIds: Set<Int> = []
     /// Miniature media thumbnails (photo, video, GIF, image file) keyed by chat id for active and archived chats.
     private(set) var mediaPreviews: [Int: ChatListMediaPreview] = [:]
     private(set) var searchSuggestions: [ChatListItem] = []
@@ -292,13 +293,38 @@ final class ChatListStore {
             }
             isLoaded = true
             error = nil
-            let scanIds = chats.compactMap(\.chat).filter { !$0.isSelfTalk && !$0.isDeviceTalk }.map(\.id)
-            if !scanIds.isEmpty {
+            let singleDirectChats: [(chatId: Int, contactId: Int)] = chats.compactMap { row in
+                guard let chat = row.chat,
+                    chat.chatType == "Single", !chat.isSelfTalk, !chat.isDeviceTalk, !chat.isContactRequest,
+                    let contactId = directContacts[chat.id],
+                    !checkedDirectContactIds.contains(contactId)
+                else { return nil }
+                return (chat.id, contactId)
+            }
+            if !singleDirectChats.isEmpty {
                 botAvatarScanTask?.cancel()
                 let acct = accountId
                 let rpc = client
-                botAvatarScanTask = Task { @MainActor in
-                    await BotAvatarStore.shared.scanDownloadedBotAvatars(accountId: acct, chatIds: scanIds, client: rpc)
+                let reloadEdit = edit
+                let uncheckedIds = singleDirectChats.map(\.contactId)
+                botAvatarScanTask = Task { @MainActor [weak self] in
+                    let contacts = await rpc.peerContacts(accountId: acct, ids: uncheckedIds)
+                    guard let self, !Task.isCancelled, reloadEdit == self.edits else { return }
+                    for contact in contacts {
+                        self.checkedDirectContactIds.insert(contact.id)
+                    }
+                    let botContactIds = Set(contacts.filter(\.isBot).map(\.id))
+                    let botChatIds =
+                        singleDirectChats
+                        .filter { botContactIds.contains($0.contactId) }
+                        .map(\.chatId)
+                    guard !botChatIds.isEmpty else { return }
+                    for chatId in botChatIds {
+                        BotProfileIndex.shared.markBotChat(accountId: acct, chatId: chatId)
+                    }
+                    BotAvatarStore.shared.hydrateFromDisk(accountId: acct)
+                    await BotAvatarStore.shared.scanDownloadedBotAvatars(
+                        accountId: acct, knownBotChatIds: botChatIds, client: rpc)
                 }
             }
         } catch {
@@ -337,10 +363,16 @@ final class ChatListStore {
     }
 
     private static func isSilentNativeSummaryCandidate(_ chat: ChatListItem, lastMessageType: String?) -> Bool {
-        guard chat.chatType == "Single", !chat.isSelfTalk, !chat.isDeviceTalk else { return false }
+        guard chat.chatType == "Single" || chat.chatType == "Group", !chat.isSelfTalk, !chat.isDeviceTalk else {
+            return false
+        }
         if lastMessageType == "Webxdc" { return true }
         // Core formats pending Webxdc pre-messages in the chat list as `"📱 <manifest name>"` with `lastMessageType == "Text"`.
         if lastMessageType == "Text", chat.summaryText2.hasPrefix("📱 ") { return true }
+        if lastMessageType == "Text" {
+            let trimmed = chat.summaryText2.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if trimmed == "/config" || trimmed == "/settings" || trimmed == "/sync" { return true }
+        }
         if chat.summaryText2.contains("[Mini App – ") { return true }
         let lower = chat.summaryText2.lowercased()
         return lower.hasSuffix(".avatar.xdc") || lower.hasSuffix(".presence.xdc") || lower.hasSuffix(".config.xdc")
@@ -373,6 +405,9 @@ final class ChatListStore {
                 continue
             }
             if await WebxdcNativeStore.isSilentApp(message, client: client, accountId: accountId, knownBot: true) {
+                continue
+            }
+            if ChatStore.isHiddenAuxiliaryBotCommand(message, isSingle: true, isPeerBot: true) {
                 continue
             }
             let rawSummary =
@@ -434,8 +469,13 @@ final class ChatListStore {
                 for (msgId, result) in messages {
                     guard case .message(let message) = result else { continue }
                     let coreSummary = coreSummaries[msgId] ?? ""
-                    if singleIds.contains(msgId),
+                    if singleIds.contains(msgId)
+                        || BotProfileIndex.shared.isKnownBotChat(accountId: accountId, chatId: message.chatId),
                         await WebxdcNativeStore.isSilentApp(message, client: client, accountId: accountId)
+                            || (ChatStore.isHiddenAuxiliaryBotCommand(message, isSingle: true, isPeerBot: true)
+                                && (PresenceStore.shared.hasNativeSupport(accountId: accountId, chatId: message.chatId)
+                                    || BotAvatarStore.shared.avatar(accountId: accountId, chatId: message.chatId) != nil
+                                    || BotConfigStore.shared.latestMessageId(accountId: accountId, chatId: message.chatId) != nil))
                     {
                         if let fallback = await previousVisibleSummary(in: message.chatId, before: msgId) {
                             if message.isPendingWebxdcPreMessage {

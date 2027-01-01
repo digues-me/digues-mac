@@ -318,6 +318,8 @@ enum BotAvatarLoader {
             try? metaData.write(to: stagingDir.appendingPathComponent("meta.json"), options: .atomic)
         }
 
+        guard !Task.isCancelled else { return nil }
+
         // Atomic install into final cache directory.
         let finalDir: URL
         if fm.fileExists(atPath: targetDir.path) {

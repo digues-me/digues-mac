@@ -11,6 +11,9 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
     private var locationCard: ChatLocationCard?
     private var askCard: AskCardView?
     private var secretCard: SecretCardView?
+    private var formCard: FormCardView?
+    private var assistantTaskCard: AssistantTaskCardView?
+    private var htmlCard: HtmlCardView?
     private var botConfigCard: BotConfigCardView?
     var onEscapeFocus: (() -> Void)?
     weak var player: ChatVoicePlayer?
@@ -111,6 +114,11 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
                                     accountId: key.accountId, chatId: nativeLoad.chatId, messageId: key.messageId)
                             case .secretV1:
                                 await SecretStore.shared.load(accountId: key.accountId, messageId: key.messageId)
+                            case .formV1:
+                                await FormStore.shared.load(accountId: key.accountId, messageId: key.messageId)
+                            case .assistantTaskV1:
+                                await AssistantTaskStore.shared.load(
+                                    accountId: key.accountId, chatId: nativeLoad.chatId, messageId: key.messageId)
                             default:
                                 break
                             }
@@ -197,6 +205,43 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
             secretCard?.teardown()
             secretCard?.removeFromSuperview()
             secretCard = nil
+        }
+        if let formLayout = row.formCard {
+            let card = formCard ?? FormCardView()
+            if formCard == nil {
+                formCard = card
+                addSubview(card)
+            }
+            card.configure(formLayout)
+        } else {
+            formCard?.teardown()
+            formCard?.removeFromSuperview()
+            formCard = nil
+        }
+        if let taskLayout = row.assistantTaskCard {
+            let card = assistantTaskCard ?? AssistantTaskCardView()
+            if assistantTaskCard == nil {
+                assistantTaskCard = card
+                addSubview(card)
+            }
+            card.configure(taskLayout)
+        } else {
+            assistantTaskCard?.teardown()
+            assistantTaskCard?.removeFromSuperview()
+            assistantTaskCard = nil
+        }
+        if let htmlLayout = row.htmlCard, let message = row.entry.message {
+            let card = htmlCard ?? HtmlCardView()
+            if htmlCard == nil {
+                htmlCard = card
+                addSubview(card)
+            }
+            card.onOpen = { [weak self] in self?.onAction?(message, .webxdc) }
+            card.configure(htmlLayout)
+        } else {
+            htmlCard?.teardown()
+            htmlCard?.removeFromSuperview()
+            htmlCard = nil
         }
         if let style = row.botConfigCard, let message = row.entry.message {
             let card = botConfigCard ?? BotConfigCardView()
@@ -1276,6 +1321,9 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
         inlineTask?.cancel()
         askCard?.teardown()
         secretCard?.teardown()
+        formCard?.teardown()
+        assistantTaskCard?.teardown()
+        htmlCard?.teardown()
         for movie in movies.values { movie.stop() }
     }
 

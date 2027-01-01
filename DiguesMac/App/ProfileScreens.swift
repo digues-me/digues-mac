@@ -15,10 +15,9 @@ final class ProfileScreens {
     func forget(accountId: Int, files: URL?, in defaults: UserDefaults) {
         WebxdcStore.shared.forget(accountId: accountId)
         WebxdcNativeStore.shared.forget(accountId: accountId)
+        HtmlCardSnapshotCache.shared.forget(accountId: accountId)
         PollStore.shared.forget(accountId: accountId)
-        AskStore.shared.forget(accountId: accountId)
-        SecretStore.shared.forget(accountId: accountId)
-        BotConfigStore.shared.forget(accountId: accountId)
+        BotRuntimeRegistry.shared.forget(accountId: accountId)
         PresenceStore.shared.forget(accountId: accountId)
         BotAvatarStore.shared.forget(accountId: accountId)
         if let files { VoiceTranscripts.shared.forget(under: files) }

@@ -11,8 +11,9 @@ import Observation
     private var states: [WebxdcStore.Key: AskReducedState] = [:]
     private var drafts: [WebxdcStore.Key: AskDraft] = [:]
     private var errors: [WebxdcStore.Key: String] = [:]
-    private var expandedDetails: [WebxdcStore.Key: Set<String>] = [:]
+    private var expandedDetails: Set<String> = []
     private var expandedResolvedCards: Set<WebxdcStore.Key> = []
+    private var loadedKeys: Set<WebxdcStore.Key> = []
     private(set) var revision = 0
     @ObservationIgnored private var lastSerials: [WebxdcStore.Key: Int] = [:]
     @ObservationIgnored private var accessOrder: [WebxdcStore.Key] = []
@@ -26,6 +27,10 @@ import Observation
 
     init() {}
 
+    func bind(client: any CoreClient) {
+        self.client = client
+    }
+
     func attach(client: any CoreClient, events: EventDispatcher) {
         guard self.events !== events else { return }
         if let token { self.events?.unregister(token) }
@@ -34,6 +39,7 @@ import Observation
         errors.removeAll()
         expandedDetails.removeAll()
         expandedResolvedCards.removeAll()
+        loadedKeys.removeAll()
         revision &+= 1
         lastSerials.removeAll()
         accessOrder.removeAll()
@@ -50,8 +56,10 @@ import Observation
         states = states.filter { $0.key.accountId != accountId }
         drafts = drafts.filter { $0.key.accountId != accountId }
         errors = errors.filter { $0.key.accountId != accountId }
-        expandedDetails = expandedDetails.filter { $0.key.accountId != accountId }
+        let prefix = "\(accountId):"
+        expandedDetails = expandedDetails.filter { !$0.hasPrefix(prefix) }
         expandedResolvedCards = expandedResolvedCards.filter { $0.accountId != accountId }
+        loadedKeys = loadedKeys.filter { $0.accountId != accountId }
         revision &+= 1
         lastSerials = lastSerials.filter { $0.key.accountId != accountId }
         accessOrder.removeAll { $0.accountId == accountId }
@@ -71,8 +79,10 @@ import Observation
             let evicted = accessOrder.remove(at: evictIndex)
             states.removeValue(forKey: evicted)
             errors.removeValue(forKey: evicted)
-            expandedDetails.removeValue(forKey: evicted)
             expandedResolvedCards.remove(evicted)
+            loadedKeys.remove(evicted)
+            let evictedPrefix = "\(evicted.accountId):\(evicted.messageId):"
+            expandedDetails = expandedDetails.filter { !$0.hasPrefix(evictedPrefix) }
             lastSerials.removeValue(forKey: evicted)
             loads.removeValue(forKey: evicted)
             generations.removeValue(forKey: evicted)
@@ -83,23 +93,30 @@ import Observation
         states[WebxdcStore.Key(accountId: accountId, messageId: messageId)]
     }
 
+    func hasCompletedLoad(accountId: Int, messageId: Int) -> Bool {
+        loadedKeys.contains(WebxdcStore.Key(accountId: accountId, messageId: messageId))
+    }
+
     func errorMessage(accountId: Int, messageId: Int) -> String? {
         errors[WebxdcStore.Key(accountId: accountId, messageId: messageId)]
     }
 
+    func isDetailsExpanded(accountId: Int, messageId: Int, detailKey: String = "root") -> Bool {
+        expandedDetails.contains("\(accountId):\(messageId):\(detailKey)")
+    }
+
     func expandedDetailKeys(accountId: Int, messageId: Int) -> Set<String> {
-        expandedDetails[WebxdcStore.Key(accountId: accountId, messageId: messageId)] ?? []
+        let prefix = "\(accountId):\(messageId):"
+        return Set(expandedDetails.compactMap { $0.hasPrefix(prefix) ? String($0.dropFirst(prefix.count)) : nil })
     }
 
     func toggleDetailsExpanded(accountId: Int, messageId: Int, detailKey: String = "root") {
-        let key = WebxdcStore.Key(accountId: accountId, messageId: messageId)
-        var set = expandedDetails[key] ?? []
-        if set.contains(detailKey) {
-            set.remove(detailKey)
+        let id = "\(accountId):\(messageId):\(detailKey)"
+        if expandedDetails.contains(id) {
+            expandedDetails.remove(id)
         } else {
-            set.insert(detailKey)
+            expandedDetails.insert(id)
         }
-        expandedDetails[key] = set.isEmpty ? nil : set
     }
 
     func isResolvedCardExpanded(accountId: Int, messageId: Int) -> Bool {
@@ -142,17 +159,27 @@ import Observation
             let startedGen = generations[key] ?? 0
             let sinceSerial = lastSerials[key] ?? 0
             let baseState = sinceSerial > 0 ? (states[key] ?? .empty) : .empty
-            guard loads[key] === reload,
-                let json = try? await activeClient.request(
-                    "get_webxdc_status_updates", [accountId, messageId, sinceSerial], as: String.self),
-                loads[key] === reload,
-                (generations[key] ?? 0) == startedGen
-            else { return }
+            guard loads[key] === reload else { return }
+            let json: String
+            do {
+                json = try await activeClient.request(
+                    "get_webxdc_status_updates", [accountId, messageId, sinceSerial], as: String.self)
+            } catch {
+                // Mark load complete on error so pending filter falls back instead of hiding the card forever.
+                if loads[key] === reload, (generations[key] ?? 0) == startedGen, loadedKeys.insert(key).inserted {
+                    revision &+= 1
+                }
+                return
+            }
+            guard loads[key] === reload, (generations[key] ?? 0) == startedGen else { return }
             let result = await Self.decodeAndReduceOffMain(json, initial: baseState, lastSerial: sinceSerial)
             guard loads[key] === reload, (generations[key] ?? 0) == startedGen else { return }
             lastSerials[key] = result.lastSerial
+            let insertedLoad = loadedKeys.insert(key).inserted
             if states[key] != result.state {
                 states[key] = result.state
+                revision &+= 1
+            } else if insertedLoad {
                 revision &+= 1
             }
             if let nextSeq = result.state.snapshot?.seq, let existing = drafts[key], existing.seq != nextSeq {
@@ -263,7 +290,7 @@ import Observation
         AskReducer.decodeAndReduceIncremental(json: json, initial: initial, lastSerial: lastSerial)
     }
 
-    private func handle(_ event: CoreEvent) {
+    func handle(_ event: CoreEvent) {
         if event.kind == .overflow {
             let accounts = Set(loads.keys.map(\.accountId))
             for accountId in accounts {

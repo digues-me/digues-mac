@@ -12,15 +12,31 @@ final class ChatStore {
     private(set) var chat: ChatInfo? {
         didSet { if chat?.chatType != oldValue?.chatType { historyItemsRevision += 1 } }
     }
-    private(set) var messages: [ChatMessage] = []
+    private(set) var messages: [ChatMessage] = [] {
+        didSet {
+            historyItemsRevision += 1
+            syncPendingNativeGraceTimers()
+        }
+    }
     private(set) var completedLoads = 0 {
         didSet { historyItemsRevision += 1 }
     }
     private(set) var error: String?
     /// The other person in a one-to-one chat, for "last seen" and peer info.
-    private(set) var peer: PeerContact?
+    private(set) var peer: PeerContact? {
+        didSet {
+            if oldValue?.isBot != peer?.isBot { syncPendingNativeGraceTimers() }
+        }
+    }
     /// Chat members resolved during load, shared by mentions and bot commands so frame 0 needs no extra RPCs.
-    private(set) var members: [PeerContact] = []
+    private(set) var members: [PeerContact] = [] {
+        didSet {
+            if oldValue.count != members.count || oldValue.filter(\.isBot).count != members.filter(\.isBot).count {
+                historyItemsRevision += 1
+                syncPendingNativeGraceTimers()
+            }
+        }
+    }
     /// Contact ids last resolved into `members`, so routine message reloads don't refetch unchanged group rosters.
     private var resolvedMemberIds: [Int]?
     /// Pinned messages, oldest first (core order).
@@ -191,39 +207,160 @@ final class ChatStore {
     }
     private var historyItemsRevision = 0
     @ObservationIgnored private var cachedHistoryItems:
-        (revision: Int, nativeRevision: Int, askRevision: Int, secretRevision: Int, items: [HistoryItem])?
+        (revision: Int, isBotChat: Bool, nativeRevision: Int, botCardsRevision: Int, items: [HistoryItem])?
     @ObservationIgnored private var batchReloadDepth = 0
     @ObservationIgnored private var deferredBatchReload = false
+    /// Short grace window after a fresh incoming bot card arrives so an opening `seq: 1` status update sent in a
+    /// separate email (e.g. from older bots) can land before we ever fall back to the generic `.xdc` attachment bubble.
+    static let pendingNativeCardGraceSeconds: TimeInterval = 4
+    @ObservationIgnored private var pendingNativeGraceDeadlines: [Int: ContinuousClock.Instant] = [:]
+    @ObservationIgnored private var pendingNativeGraceExpired: Set<Int> = []
+    @ObservationIgnored private var pendingNativeGraceTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingNativeGraceGeneration: UInt64 = 0
 
     var historyItems: [HistoryItem] {
         let revision = historyItemsRevision
-        let nativeRevision = WebxdcNativeStore.shared.revision
-        let askRevision = AskStore.shared.revision
-        let secretRevision = SecretStore.shared.revision
-        if let cached = cachedHistoryItems, cached.revision == revision, cached.nativeRevision == nativeRevision,
-            cached.askRevision == askRevision, cached.secretRevision == secretRevision
+        let isBotChat = isOneToOneBotChat
+        let hasWebxdc = messages.contains { $0.viewType == "Webxdc" }
+        let nativeRevision = (isBotChat || hasWebxdc) ? WebxdcNativeStore.shared.revision : 0
+        let botCardsRevision =
+            isBotChat ? BotRuntimeRegistry.shared.cardsRevision(accountId: accountId, chatId: chatId) : 0
+        if let cached = cachedHistoryItems, cached.revision == revision, cached.isBotChat == isBotChat,
+            cached.nativeRevision == nativeRevision, cached.botCardsRevision == botCardsRevision
         {
             return cached.items
         }
         let items = buildHistoryItems()
-        cachedHistoryItems = (revision, nativeRevision, askRevision, secretRevision, items)
+        cachedHistoryItems = (revision, isBotChat, nativeRevision, botCardsRevision, items)
         return items
     }
 
-    /// True while an incoming 1:1 bot `.ask.xdc` card is still waiting for its opening snapshot (`seq: 1`),
-    /// preventing a generic "Ask / App / Open" bubble flash before the native card can render.
-    private static func isPendingNativeAsk(
-        _ message: ChatMessage, accountId: Int, isSingle: Bool, isPeerBot: Bool
+    /// True while an incoming bot interactive card (`.ask.xdc`, `.secret.xdc`, `.form.xdc`, `.task.xdc`)
+    /// is still waiting for its opening snapshot (`seq: 1`), preventing a generic Webxdc bubble flash.
+    static func isPendingNativeInteractiveCard(
+        _ message: ChatMessage,
+        accountId: Int,
+        isSingle: Bool,
+        isPeerBot: Bool,
+        now: Date = .now,
+        graceExpired: Bool = false,
+        graceWindow: TimeInterval = pendingNativeCardGraceSeconds
     ) -> Bool {
-        guard isSingle, isPeerBot, !message.isOutgoing, message.viewType == "Webxdc" else { return false }
+        guard isSingle, isPeerBot, !message.isOutgoing, message.viewType == "Webxdc",
+            message.downloadState != "Failure"
+        else { return false }
+
+        let isWithinGrace: Bool = {
+            guard !graceExpired else { return false }
+            let referenceTs = message.receivedTimestamp > 0 ? message.receivedTimestamp : message.timestamp
+            guard referenceTs > 0 else { return false }
+            let age = now.timeIntervalSince1970 - TimeInterval(referenceTs)
+            return age < graceWindow
+        }()
+
         if let resolution = WebxdcNativeStore.shared.resolution(accountId: accountId, messageId: message.id) {
-            if case .supported(.askV1) = resolution {
-                return AskStore.shared.state(accountId: accountId, messageId: message.id)?.snapshot == nil
+            let hasSnapshot: Bool
+            let hasCompletedLoad: Bool
+            switch resolution {
+            case .supported(.askV1):
+                hasSnapshot = AskStore.shared.state(accountId: accountId, messageId: message.id)?.snapshot != nil
+                hasCompletedLoad = AskStore.shared.hasCompletedLoad(accountId: accountId, messageId: message.id)
+            case .supported(.secretV1):
+                hasSnapshot = SecretStore.shared.state(accountId: accountId, messageId: message.id)?.snapshot != nil
+                hasCompletedLoad = SecretStore.shared.hasCompletedLoad(accountId: accountId, messageId: message.id)
+            case .supported(.formV1):
+                hasSnapshot = FormStore.shared.state(accountId: accountId, messageId: message.id)?.snapshot != nil
+                hasCompletedLoad = FormStore.shared.hasCompletedLoad(accountId: accountId, messageId: message.id)
+            case .supported(.assistantTaskV1):
+                hasSnapshot =
+                    AssistantTaskStore.shared.state(accountId: accountId, messageId: message.id)?.snapshot != nil
+                hasCompletedLoad = AssistantTaskStore.shared.hasCompletedLoad(
+                    accountId: accountId, messageId: message.id)
+            case .supported, .unsupported:
+                return false
             }
-            return false
+            if hasSnapshot { return false }
+            return !hasCompletedLoad || isWithinGrace
         }
+
         guard let lower = message.fileName?.lowercased() else { return false }
-        return lower.hasSuffix(".ask.xdc")
+        let isInteractiveFilename =
+            lower.hasSuffix(".ask.xdc") || lower.hasSuffix(".secret.xdc")
+            || lower.hasSuffix(".form.xdc") || lower.hasSuffix(".task.xdc")
+        guard isInteractiveFilename else { return false }
+        if (message.downloadState ?? "Done") != "Done" { return true }
+        return isWithinGrace
+    }
+
+    /// True while `message` is a trusted incoming bot interactive card still waiting for its opening snapshot.
+    func isPendingNativeCard(_ message: ChatMessage) -> Bool {
+        guard isTrustedBotSender(message) else { return false }
+        return Self.isPendingNativeInteractiveCard(
+            message, accountId: accountId, isSingle: true, isPeerBot: true,
+            graceExpired: pendingNativeGraceExpired.contains(message.id))
+    }
+
+    private func syncPendingNativeGraceTimers(now: Date = .now) {
+        guard isOneToOneBotChat else {
+            pendingNativeGraceGeneration &+= 1
+            pendingNativeGraceTask?.cancel()
+            pendingNativeGraceTask = nil
+            pendingNativeGraceDeadlines.removeAll()
+            return
+        }
+        var activePendingIds: Set<Int> = []
+        let clockNow = ContinuousClock.now
+        for message in messages {
+            guard isTrustedBotSender(message),
+                Self.isPendingNativeInteractiveCard(
+                    message, accountId: accountId, isSingle: true, isPeerBot: true, now: now,
+                    graceExpired: pendingNativeGraceExpired.contains(message.id))
+            else { continue }
+            activePendingIds.insert(message.id)
+            if pendingNativeGraceDeadlines[message.id] == nil {
+                let referenceTs = message.receivedTimestamp > 0 ? message.receivedTimestamp : message.timestamp
+                let elapsed = referenceTs > 0 ? max(0, now.timeIntervalSince1970 - TimeInterval(referenceTs)) : 0
+                let remaining = min(
+                    Self.pendingNativeCardGraceSeconds, max(0.05, Self.pendingNativeCardGraceSeconds - elapsed))
+                pendingNativeGraceDeadlines[message.id] = clockNow + .seconds(remaining)
+            }
+        }
+        pendingNativeGraceDeadlines = pendingNativeGraceDeadlines.filter { activePendingIds.contains($0.key) }
+        scheduleNextPendingNativeGraceDeadline()
+    }
+
+    private func scheduleNextPendingNativeGraceDeadline() {
+        pendingNativeGraceGeneration &+= 1
+        pendingNativeGraceTask?.cancel()
+        pendingNativeGraceTask = nil
+        guard let earliest = pendingNativeGraceDeadlines.values.min() else { return }
+        let gen = pendingNativeGraceGeneration
+        pendingNativeGraceTask = Task { [weak self] in
+            let remaining = earliest - ContinuousClock.now
+            if remaining > .zero {
+                do {
+                    try await Task.sleep(for: remaining, clock: .continuous)
+                } catch {
+                    return
+                }
+            }
+            guard let self, !Task.isCancelled, self.pendingNativeGraceGeneration == gen else { return }
+            self.expirePendingNativeGraceDeadlines()
+        }
+    }
+
+    private func expirePendingNativeGraceDeadlines() {
+        let clockNow = ContinuousClock.now
+        var didExpire = false
+        for (id, deadline) in pendingNativeGraceDeadlines where deadline <= clockNow {
+            pendingNativeGraceExpired.insert(id)
+            pendingNativeGraceDeadlines.removeValue(forKey: id)
+            didExpire = true
+        }
+        if didExpire {
+            historyItemsRevision += 1
+        }
+        scheduleNextPendingNativeGraceDeadline()
     }
 
     private static func isSilentNativeWebxdc(
@@ -253,18 +390,19 @@ final class ChatStore {
     private func buildHistoryItems() -> [HistoryItem] {
         let group = chat?.chatType == "Group"
         let isSingle = chat?.chatType == "Single"
-        let isPeerBot = peer?.isBot == true
+        let isBotChat = isOneToOneBotChat
         let pendingNativeIds = pendingWebxdcIds
         var hiddenNativeParentIds: Set<Int> = []
         var liveStatusAnchorIds: Set<Int> = []
-        if isSingle, isPeerBot {
+        if isBotChat {
             for message in messages
-            where Self.isSilentNativeWebxdc(
-                message, accountId: accountId, isSingle: true, isPeerBot: true, pendingWebxdcIds: pendingNativeIds)
+            where isTrustedBotSender(message)
+                && Self.isSilentNativeWebxdc(
+                    message, accountId: accountId, isSingle: true, isPeerBot: true, pendingWebxdcIds: pendingNativeIds)
             {
                 hiddenNativeParentIds.insert(message.id)
             }
-        } else if isSingle, !isPeerBot {
+        } else if isSingle {
             for message in messages
             where WebxdcNativeStore.shared.isCachedLiveStatusAnchor(
                 message, accountId: accountId, isSingle: true, isPeerBot: false)
@@ -277,10 +415,11 @@ final class ChatStore {
         var seenUnreadBoundary = false
         let visibleMessages = messages.filter { message in
             if message.id == unreadBoundaryId { seenUnreadBoundary = true }
+            let isBotSender = isTrustedBotSender(message)
             let isHiddenSilentPill =
-                isSingle && message.systemMessageType == "WebxdcInfoMessage"
+                (isBotChat || isSingle) && message.systemMessageType == "WebxdcInfoMessage"
                 && message.parentId.map { parentId in
-                    if isPeerBot {
+                    if isBotChat {
                         return hiddenNativeParentIds.contains(parentId)
                             || WebxdcNativeStore.shared.nativeType(accountId: accountId, messageId: parentId)?.isSilent
                                 == true
@@ -289,11 +428,15 @@ final class ChatStore {
                 } == true
             let hidden =
                 isHiddenSilentPill
+                || (isWebxdcNativeBotChat
+                    && Self.isHiddenAuxiliaryBotCommand(
+                        message, isSingle: isBotChat, isPeerBot: isBotChat))
                 || Self.isSilentNativeWebxdc(
-                    message, accountId: accountId, isSingle: isSingle, isPeerBot: isPeerBot,
+                    message, accountId: accountId, isSingle: isBotSender, isPeerBot: isBotSender,
                     pendingWebxdcIds: pendingNativeIds)
-                || Self.isPendingNativeAsk(
-                    message, accountId: accountId, isSingle: isSingle, isPeerBot: isPeerBot)
+                || Self.isPendingNativeInteractiveCard(
+                    message, accountId: accountId, isSingle: isBotSender, isPeerBot: isBotSender,
+                    graceExpired: pendingNativeGraceExpired.contains(message.id))
             if hidden, seenUnreadBoundary, effectiveUnreadBoundary == message.id {
                 effectiveUnreadBoundary = nil
             } else if !hidden, seenUnreadBoundary, effectiveUnreadBoundary == nil {
@@ -555,6 +698,15 @@ final class ChatStore {
             self.error = error.localizedDescription
             return false
         }
+    }
+
+    /// Outgoing `/config`, `/settings`, and `/sync` messages in `webxdc-native` bot chats are hidden from the timeline and chat list.
+    nonisolated static func isHiddenAuxiliaryBotCommand(
+        _ message: ChatMessage, isSingle: Bool, isPeerBot: Bool
+    ) -> Bool {
+        guard isSingle, isPeerBot, message.isOutgoing, message.viewType == "Text" else { return false }
+        let trimmed = message.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return trimmed == "/config" || trimmed == "/settings" || trimmed == "/sync"
     }
 
     /// Sends a standalone bot command (such as `/config`) without clearing the user's unsent composer draft.
@@ -914,8 +1066,36 @@ final class ChatStore {
     }
 
     var isOneToOneBotChat: Bool {
-        guard let chat, chat.chatType == "Single", !chat.isSelfTalk, !chat.isDeviceChat else { return false }
-        return peer?.isBot == true
+        guard let chat, !chat.isSelfTalk, !chat.isDeviceChat else { return false }
+        if chat.chatType == "Single" {
+            return peer?.isBot == true
+        }
+        if chat.chatType == "Group" {
+            // Strictly 2-member private bot topic group (self id 1 + 1 bot, complete resolved roster)
+            // so a failed contact lookup or human member can never spoof native bot cards or presence.
+            guard let ids = chat.contactIds, ids.count == 2, ids.contains(1) else { return false }
+            guard members.count == 2, Set(members.map(\.id)) == Set(ids) else { return false }
+            return members.filter(\.isBot).count == 1
+        }
+        return false
+    }
+
+    /// The bot peer in a 1:1 bot chat or a strictly 2-member bot topic group.
+    var botPeer: PeerContact? {
+        if let peer, peer.isBot { return peer }
+        guard isOneToOneBotChat else { return nil }
+        return members.first(where: \.isBot)
+    }
+
+    /// True when `message` was sent by the trusted bot in this 1:1 bot chat or 2-member bot topic group.
+    /// In groups, checks `message.fromId == botPeer.id` so historical messages from former human members are never trusted.
+    func isTrustedBotSender(_ message: ChatMessage) -> Bool {
+        guard isOneToOneBotChat, !message.isOutgoing else { return false }
+        if chat?.chatType == "Group" {
+            guard let botId = botPeer?.id else { return false }
+            return message.fromId == botId
+        }
+        return true
     }
 
     /// True when this is a 1:1 chat with a bot that supports `webxdc-native`.
@@ -1312,6 +1492,10 @@ final class ChatStore {
                     peer = contact
                     members = [contact]
                     resolvedMemberIds = [contactId]
+                    if contact.isBot {
+                        BotProfileIndex.shared.markBotChat(accountId: accountId, chatId: chatId)
+                        BotRuntimeRegistry.shared.ensureRuntime(accountId: accountId, client: client)
+                    }
                 case .failure:
                     if peer?.id != contactId { peer = nil }
                 }
@@ -1493,9 +1677,25 @@ final class ChatStore {
             }
             // A send or a second jump supersedes the page that was being prepared.
             guard generation == localGeneration, destination == includedId, version == pageRevision else { return reload() }
+            let wasBotChat = isOneToOneBotChat
             if let resolvedMembers, !resolvedMembers.isEmpty {
                 members = resolvedMembers
                 resolvedMemberIds = memberIds
+                if resolvedMembers.contains(where: \.isBot) {
+                    BotProfileIndex.shared.markHasBots(accountId: accountId)
+                    if isOneToOneBotChat {
+                        BotProfileIndex.shared.markBotChat(accountId: accountId, chatId: chatId)
+                    }
+                    BotRuntimeRegistry.shared.ensureRuntime(accountId: accountId, client: client)
+                }
+            }
+            // If cold-opening a 2-member bot topic group just resolved `members`, re-run media prep so
+            // interactive bot cards whose manifest was loaded generically now fetch their opening snapshot.
+            if !wasBotChat && isOneToOneBotChat {
+                let slice = warmSlice
+                Task { [weak self] in
+                    await self?.prepare(slice)
+                }
             }
             let loadedIds = Set(loaded.map(\.id))
             self.calls = calls

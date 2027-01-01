@@ -25,6 +25,7 @@ final class SecretCardView: NSView, NSTextFieldDelegate {
     private var fieldViews: [(field: SecretField, secure: NSSecureTextField?, plain: NSTextField?, eyeButton: NSButton?)] = []
     private var values: [String: String] = [:]
     private var revealedIds: Set<String> = []
+    private var expiryTask: Task<Void, Never>?
     private var isSubmitting = false
 
     private let stack = NSStackView()
@@ -124,6 +125,8 @@ final class SecretCardView: NSView, NSTextFieldDelegate {
     }
 
     func teardown() {
+        expiryTask?.cancel()
+        expiryTask = nil
         values.removeAll()
         revealedIds.removeAll()
         fieldViews.removeAll()
@@ -144,7 +147,32 @@ final class SecretCardView: NSView, NSTextFieldDelegate {
             revealedIds.removeAll()
         }
         if !sameCard {
+            scheduleExpiryIfNeeded(model)
             rebuild(model)
+        }
+    }
+
+    private func scheduleExpiryIfNeeded(_ model: SecretCardLayout) {
+        expiryTask?.cancel()
+        expiryTask = nil
+        guard let snapshot = model.state.snapshot, snapshot.state == .open else { return }
+        let remaining = Double(snapshot.expiresAt) - Date().timeIntervalSince1970
+        guard remaining > 0 else { return }
+        let accountId = model.accountId
+        let messageId = model.messageId
+        expiryTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(remaining + 0.1))
+            } catch {
+                return
+            }
+            guard let self, let current = self.layoutModel,
+                current.accountId == accountId, current.messageId == messageId
+            else { return }
+            self.values.removeAll()
+            self.revealedIds.removeAll()
+            self.rebuild(current)
+            SecretStore.shared.notifyExpiry()
         }
     }
 

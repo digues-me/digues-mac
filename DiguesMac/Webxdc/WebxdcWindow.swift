@@ -37,7 +37,12 @@ import WebKit
             guard let nativeResolution else { return .ignore }
             if case .supported(let type) = nativeResolution {
                 if type.isSilent { return .ignore }
-                if type == .askV1 { return .scrollToMessage(message.id) }
+                switch type {
+                case .askV1, .secretV1, .formV1, .assistantTaskV1:
+                    return .scrollToMessage(message.id)
+                default:
+                    break
+                }
             }
         }
         if PollSchema.isDiguesPoll(webxdcInfo), pollState == nil { return .ignore }

@@ -5,7 +5,7 @@ extension ChatViewController {
     struct PresenceSyncKey: Equatable {
         let lastMessageId: Int?
         let pendingWebxdcIds: Set<Int>
-        let isPeerBot: Bool?
+        let isOneToOneBotChat: Bool
         let isPeerBlocked: Bool?
         let canSend: Bool?
         let liveStatusEnabled: Bool
@@ -132,9 +132,10 @@ extension ChatViewController {
     func syncPresenceChannels(force: Bool = false) {
         guard isChatActiveForPresence else { return }
         let isSingle = store.chat?.chatType == "Single"
+        let isBotChat = store.isOneToOneBotChat
         let isAccepted = store.chat?.isContactRequest != true && store.chat?.canSend == true
-        let isBlocked = store.peer?.isBlocked == true
-        guard isSingle, isAccepted, !isBlocked else {
+        let isBlocked = store.peer?.isBlocked == true || store.botPeer?.isBlocked == true
+        guard isSingle || isBotChat, isAccepted, !isBlocked else {
             if store.chat != nil {
                 leavePresence()
             }
@@ -143,18 +144,20 @@ extension ChatViewController {
         let key = PresenceSyncKey(
             lastMessageId: store.messages.last?.id,
             pendingWebxdcIds: store.pendingWebxdcIds,
-            isPeerBot: store.peer?.isBot,
-            isPeerBlocked: store.peer?.isBlocked,
+            isOneToOneBotChat: isBotChat,
+            isPeerBlocked: isBlocked,
             canSend: store.chat?.canSend,
             liveStatusEnabled: LivePresence.shared.isEnabled(accountId: store.accountId, chatId: store.chatId))
         guard force || key != lastPresenceSyncKey else { return }
         lastPresenceSyncKey = key
-        if store.peer?.isBot == true {
+        if isBotChat {
+            BotProfileIndex.shared.markBotChat(accountId: store.accountId, chatId: store.chatId)
+            BotRuntimeRegistry.shared.ensureRuntime(accountId: store.accountId, client: session.client)
             PresenceStore.shared.syncBotChat(
                 accountId: store.accountId, chatId: store.chatId, isBot: true, isGroup: false)
             PresenceStore.shared.downloadPendingNativeApps(
                 accountId: store.accountId, chatId: store.chatId, messageIds: store.pendingWebxdcIds)
-        } else if store.peer != nil {
+        } else if isSingle, store.peer != nil {
             PresenceStore.shared.syncHumanChat(
                 accountId: store.accountId, chatId: store.chatId, isBot: false, isGroup: false, isAccepted: true)
         }
@@ -172,14 +175,16 @@ extension ChatViewController {
         let activePresence = PresenceStore.shared.active(accountId: accountId, chatId: chatId)
         let isOnline = PresenceStore.shared.isOnline(accountId: accountId, chatId: chatId)
         let botAvatar = BotAvatarStore.shared.avatar(accountId: accountId, chatId: chatId)
-        let hasNative = PresenceStore.shared.hasNativeSupport(accountId: accountId, chatId: chatId)
+        let hasNative =
+            PresenceStore.shared.hasNativeSupport(accountId: accountId, chatId: chatId)
+            || BotConfigStore.shared.latestMessageId(accountId: accountId, chatId: chatId) != nil
         let isBot = store.isOneToOneBotChat
         let reserveLiveStatus =
             store.chat?.chatType == "Single" && store.peer?.isBot != true
             && LivePresence.shared.isEnabled(accountId: accountId, chatId: chatId)
         let previousHeight = header.preferredHeight
         header.show(
-            chat: store.chat, peer: store.peer, item: item,
+            chat: store.chat, peer: store.peer ?? store.botPeer, item: item,
             botAvatar: botAvatar, presence: activePresence, isOnline: isOnline,
             isOneToOneBotChat: isBot, hasNativeSupport: hasNative,
             reserveLiveStatusWidth: reserveLiveStatus)
@@ -190,7 +195,7 @@ extension ChatViewController {
 
     /// Suppresses unread separator and jump-button bumps for silent bot packs and pending ones under 1 MiB.
     func handleIncomingMessage(_ msgId: Int) {
-        guard let chat = store.chat, chat.chatType == "Single" else {
+        guard let chat = store.chat, chat.chatType == "Single" || store.isOneToOneBotChat else {
             history.incoming(msgId)
             return
         }

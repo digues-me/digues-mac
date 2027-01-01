@@ -595,6 +595,9 @@ struct ChatRowLayout {
     var locationCard: ChatLocationCard.Style?
     var askCard: AskCardLayout?
     var secretCard: SecretCardLayout?
+    var formCard: FormCardLayout?
+    var assistantTaskCard: AssistantTaskCardLayout?
+    var htmlCard: HtmlCardLayout?
     var askStatusText: String?
     var botConfigCard: BotConfigCardView.Style?
     /// Native archive info to warm when a downloaded Webxdc row appears.

@@ -70,9 +70,7 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
 
     init(session: CoreSession, accountId: Int, chatId: Int, item: ChatListItem?, messageId: Int?) {
         WebxdcStore.shared.attach(client: session.client, events: session.macEvents)
-        AskStore.shared.attach(client: session.client, events: session.macEvents)
-        SecretStore.shared.attach(client: session.client, events: session.macEvents)
-        BotConfigStore.shared.attach(client: session.client, events: session.macEvents)
+        BotRuntimeRegistry.shared.attach(client: session.client, events: session.macEvents)
         self.session = session
         activity = MacNavigationEvents.current(session)?.activity ?? ChatActivity()
         activityChat = ChatActivity.Chat(account: accountId, id: chatId)
@@ -307,6 +305,7 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         }
         header.onFind = { [weak self] in self?.findInChat() }
         header.onBotConfig = { [weak self] in self?.openBotConfigSheet() }
+        composer.onOpenBotConfig = { [weak self] in self?.openBotConfigSheet() }
         pinnedBar.onJump = { [weak history] in history?.jump(to: $0) }
         pinnedBar.onUnpin = { [store] message in Task { await store.setPinned(message, false) } }
         search.onQuery = { [weak history] in history?.highlight($0, selection: $1) }

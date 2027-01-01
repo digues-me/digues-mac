@@ -11,11 +11,33 @@ struct WebxdcNativeManifest: Sendable, Equatable {
     let schema: Int
     let type: String
     let version: Int
+    let aspectRatio: Double?
+
+    nonisolated init(schema: Int, type: String, version: Int, aspectRatio: Double? = nil) {
+        self.schema = schema
+        self.type = type
+        self.version = version
+        self.aspectRatio = aspectRatio
+    }
 
     private struct RawManifest: Decodable {
         let schema: Int
         let type: String
         let version: Int
+        let aspectRatio: Double?
+
+        private enum CodingKeys: String, CodingKey {
+            case schema, type, version, aspectRatio
+        }
+
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            schema = try container.decode(Int.self, forKey: .schema)
+            type = try container.decode(String.self, forKey: .type)
+            version = try container.decode(Int.self, forKey: .version)
+            // Tolerate non-numeric `aspectRatio` extensions on non-html manifests; html v1 rejects nil.
+            aspectRatio = try? container.decodeIfPresent(Double.self, forKey: .aspectRatio)
+        }
     }
 
     nonisolated static func parse(_ data: Data) -> WebxdcNativeManifest? {
@@ -26,7 +48,12 @@ struct WebxdcNativeManifest: Sendable, Equatable {
             isValidType(raw.type),
             raw.version >= 1
         else { return nil }
-        return WebxdcNativeManifest(schema: raw.schema, type: raw.type, version: raw.version)
+        return WebxdcNativeManifest(
+            schema: raw.schema,
+            type: raw.type,
+            version: raw.version,
+            aspectRatio: raw.aspectRatio
+        )
     }
 
     nonisolated static func read(from archive: StickerPackArchive) -> WebxdcNativeManifest? {
@@ -56,19 +83,38 @@ enum WebxdcNativeType: Sendable, Equatable, Hashable {
     case presenceV1
     case botAvatarV1
     case botConfigV1
+    case assistantTaskV1
     case secretV1
+    case formV1
+    case htmlV1(aspectRatio: Double)
+
+    /// Supported `(type, versions)` advertised to 1:1 bots via `capabilities` v1.
+    nonisolated static let advertisedControls: [String: [Int]] = [
+        "ask": [1],
+        "assistant-task": [1],
+        "bot-config": [1],
+        "presence": [1],
+        "bot-avatar": [1],
+        "secret": [1],
+        "form": [1],
+        "html": [1],
+    ]
 
     enum TrustRule: Sendable, Equatable {
         /// Incoming message in a 1:1 chat with a bot (`isBot == true`).
         case singleAuthorityBot
         /// Ephemeral presence channel attached to a 1:1 chat (bot-only kinds/labels still gated by `isPeerBot`).
         case presenceChannel
+        /// Static read-only card fixed in the message zip; allowed in any accepted chat (never contact requests).
+        case acceptedChat
     }
 
     nonisolated var trustRule: TrustRule {
         switch self {
-        case .askV1, .botAvatarV1, .botConfigV1, .secretV1: .singleAuthorityBot
+        case .askV1, .botAvatarV1, .botConfigV1, .assistantTaskV1, .secretV1, .formV1:
+            .singleAuthorityBot
         case .presenceV1: .presenceChannel
+        case .htmlV1: .acceptedChat
         }
     }
 
@@ -76,7 +122,7 @@ enum WebxdcNativeType: Sendable, Equatable, Hashable {
     nonisolated var isSilent: Bool {
         switch self {
         case .presenceV1, .botAvatarV1, .botConfigV1: true
-        case .askV1, .secretV1: false
+        case .askV1, .assistantTaskV1, .secretV1, .formV1, .htmlV1: false
         }
     }
 
@@ -87,7 +133,12 @@ enum WebxdcNativeType: Sendable, Equatable, Hashable {
         case ("presence", 1): return .presenceV1
         case ("bot-avatar", 1): return .botAvatarV1
         case ("bot-config", 1): return .botConfigV1
+        case ("assistant-task", 1): return .assistantTaskV1
         case ("secret", 1): return .secretV1
+        case ("form", 1): return .formV1
+        case ("html", 1):
+            guard let ar = manifest.aspectRatio, ar.isFinite, ar >= 0.5, ar <= 3.0 else { return nil }
+            return .htmlV1(aspectRatio: ar)
         default: return nil
         }
     }
@@ -99,6 +150,19 @@ enum WebxdcNativeTrust {
         let isOutgoing: Bool
         let isOneToOneChat: Bool
         let isPeerBot: Bool
+        let isAcceptedChat: Bool
+
+        nonisolated init(
+            isOutgoing: Bool,
+            isOneToOneChat: Bool,
+            isPeerBot: Bool,
+            isAcceptedChat: Bool = false
+        ) {
+            self.isOutgoing = isOutgoing
+            self.isOneToOneChat = isOneToOneChat
+            self.isPeerBot = isPeerBot
+            self.isAcceptedChat = isAcceptedChat
+        }
     }
 
     nonisolated static func allows(_ type: WebxdcNativeType, in context: Context) -> Bool {
@@ -107,6 +171,8 @@ enum WebxdcNativeTrust {
             return !context.isOutgoing && context.isOneToOneChat && context.isPeerBot
         case .presenceChannel:
             return context.isOneToOneChat
+        case .acceptedChat:
+            return context.isAcceptedChat
         }
     }
 }
@@ -168,7 +234,12 @@ enum WebxdcNativeTrust {
             do {
                 let manifest = try await WebxdcNativeManifest.read(fromFile: file)
                 guard let self, !Task.isCancelled else { return nil }
-                let resolved = manifest.flatMap(WebxdcNativeType.resolve)
+                var resolved = manifest.flatMap(WebxdcNativeType.resolve)
+                if case .htmlV1(let aspectRatio) = resolved {
+                    let validPackage = await Self.validateHtmlPackage(file: file, aspectRatio: aspectRatio)
+                    guard !Task.isCancelled else { return nil }
+                    if !validPackage { resolved = nil }
+                }
                 let next: Resolution = resolved.map(Resolution.supported) ?? .unsupported
                 if self.resolutions[key] != next {
                     self.resolutions[key] = next
@@ -182,6 +253,10 @@ enum WebxdcNativeTrust {
         }
         inFlight[key] = (token, task)
         return await task.value
+    }
+
+    @concurrent private nonisolated static func validateHtmlPackage(file: String, aspectRatio: Double) async -> Bool {
+        HtmlCardModel.loadPackage(fromFile: file, aspectRatio: aspectRatio) != nil
     }
 
     enum ClearHistoryError: Error {
@@ -250,8 +325,8 @@ enum WebxdcNativeTrust {
     }
 
     /// Computes which message ids are safe to delete when clearing a chat's history. For 1:1 bot chats, preserves
-    /// silent `webxdc-native` packs (and pending pre-messages under 1 MiB) so presence, avatar and config survive.
-    /// Throws on any incomplete read so a transient failure never deletes bot anchors.
+    /// silent `webxdc-native` packs (and pending pre-messages up to 1 MiB, or 8 MiB for `.avatar.xdc` packs) so
+    /// presence, avatar and config survive. Throws on any incomplete read so a transient failure never deletes bot anchors.
     static func clearHistoryPlan(client: any CoreClient, accountId: Int, chatId: Int) async throws -> ClearHistoryPlan {
         let chat = try await client.getBasicChatInfo(accountId: accountId, chatId: chatId)
         let ids = try await client.getMessageIds(accountId: accountId, chatId: chatId)
@@ -305,8 +380,9 @@ enum WebxdcNativeTrust {
     private static func clearHumanHistoryPlan(
         client: any CoreClient, accountId: Int, chatId: Int, ids: [Int]
     ) async throws -> ClearHistoryPlan {
-        let webxdcIds = try await client.request(
-            "get_chat_media", [accountId, chatId, "Webxdc", nil as String?, nil as String?], as: [Int].self)
+        let webxdcIds =
+            (try? await client.request(
+                "get_chat_media", [accountId, chatId, "Webxdc", nil as String?, nil as String?], as: [Int].self)) ?? []
         guard !webxdcIds.isEmpty else { return ClearHistoryPlan(deleteIds: ids, retainedSilentAnchors: false) }
         let byId = try await client.getMessages(accountId: accountId, messageIds: Array(webxdcIds.suffix(64)))
         let configuredAddr = try? await client.getConfig(accountId: accountId, key: "configured_addr")
@@ -429,6 +505,7 @@ enum WebxdcOpenDestination: Sendable, Equatable {
         accountId: Int,
         href: String?,
         isOneToOneBotChat: Bool,
+        isSingleChat: Bool = true,
         client: any CoreClient,
         isStickerCatalog: (String?, String?) -> Bool = { _, _ in false }
     ) async -> WebxdcOpenDestination {
@@ -440,14 +517,18 @@ enum WebxdcOpenDestination: Sendable, Equatable {
                     accountId: accountId, messageId: target.id, file: target.file)
                 {
                     if nativeType.isSilent { return .ignore }
-                    if nativeType == .askV1 || nativeType == .secretV1 { return .scrollToMessage(target.id) }
+                    if nativeType == .askV1 || nativeType == .secretV1 || nativeType == .formV1
+                        || nativeType == .assistantTaskV1
+                    {
+                        return .scrollToMessage(target.id)
+                    }
                 }
             } else if target.isSilentNativeWebxdcCandidate {
                 return .ignore
             }
         } else if !isOneToOneBotChat,
             await WebxdcNativeStore.isLiveStatusAnchor(
-                target, accountId: accountId, isSingle: true, isPeerBot: false)
+                target, accountId: accountId, isSingle: isSingleChat, isPeerBot: false)
         {
             return .ignore
         }

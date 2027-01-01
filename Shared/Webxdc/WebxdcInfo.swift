@@ -103,19 +103,19 @@ struct WebxdcInfo: Decodable, Sendable, Equatable {
 
     func icon(accountId: Int, messageId: Int) -> ChatThumbnailImage? { icons[Key(accountId: accountId, messageId: messageId)] }
 
-    func load(accountId: Int, messageId: Int) async {
+    func load(accountId: Int, messageId: Int, client overrideClient: (any CoreClient)? = nil) async {
         let key = Key(accountId: accountId, messageId: messageId)
-        guard let client else { return }
+        guard let activeClient = overrideClient ?? client else { return }
         let reload = loads[key] ?? Coalescer()
         loads[key] = reload
         await reload.run { [self] in
             guard loads[key] === reload,
-                let info = try? await client.request("get_webxdc_info", [accountId, messageId], as: WebxdcInfo.self),
+                let info = try? await activeClient.request("get_webxdc_info", [accountId, messageId], as: WebxdcInfo.self),
                 loads[key] === reload
             else { return }
             if infos[key] != info { infos[key] = info }
             if icons[key] == nil,
-                let data = try? await client.webxdcBlob(accountId: accountId, messageId: messageId, path: info.icon)
+                let data = try? await activeClient.webxdcBlob(accountId: accountId, messageId: messageId, path: info.icon)
             {
                 let image = await Self.decodeIcon(data)
                 if loads[key] === reload, let image { icons[key] = image }

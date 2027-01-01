@@ -45,23 +45,29 @@ import Observation
         return fresh
     }
 
-    func load(accountId: Int, messageId: Int) async {
+    func load(accountId: Int, messageId: Int, client overrideClient: (any CoreClient)? = nil) async {
         let key = WebxdcStore.Key(accountId: accountId, messageId: messageId)
-        guard let client else { return }
+        guard let activeClient = overrideClient ?? client else { return }
         let reload = loads[key] ?? Coalescer()
         loads[key] = reload
         await reload.run { [self] in
+            // Recompute from serial 0 off-main so optimistic local votes/closes stay authoritative against core.
             guard loads[key] === reload,
-                let json = try? await client.request(
+                let json = try? await activeClient.request(
                     "get_webxdc_status_updates", [accountId, messageId, 0], as: String.self),
                 loads[key] === reload
             else { return }
-            let updates = PollReducer.decodeUpdates(from: json)
-            let reduced = PollReducer.reduce(updates)
+            let reduced = await Self.decodeAndReduce(json)
+            guard loads[key] === reload else { return }
             if states[key] != reduced {
                 states[key] = reduced
             }
         }.value
+    }
+
+    @concurrent private nonisolated static func decodeAndReduce(_ json: String) async -> PollState? {
+        let updates = PollReducer.decodeUpdates(from: json)
+        return PollReducer.reduce(updates)
     }
 
     /// Sends the initial `create` update right after the `.xdc` message is sent.

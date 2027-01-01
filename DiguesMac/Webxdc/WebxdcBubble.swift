@@ -7,6 +7,9 @@ struct WebxdcBubble: Equatable {
         case ask(AskReducedState)
         case botConfig(BotConfigReducedState)
         case secret(SecretReducedState)
+        case form(FormReducedState)
+        case assistantTask(AssistantTaskReducedState, isStopPending: Bool)
+        case html(aspectRatio: Double)
         case silent(WebxdcNativeType)
     }
 
@@ -31,9 +34,11 @@ struct WebxdcBubble: Equatable {
     let botIdentity: BotConfigCardView.BotIdentity?
 
     nonisolated static func nativeTrustContext(
-        isOutgoing: Bool, isOneToOneChat: Bool, isPeerBot: Bool
+        isOutgoing: Bool, isOneToOneChat: Bool, isPeerBot: Bool, isAcceptedChat: Bool = true
     ) -> WebxdcNativeTrust.Context {
-        WebxdcNativeTrust.Context(isOutgoing: isOutgoing, isOneToOneChat: isOneToOneChat, isPeerBot: isPeerBot)
+        WebxdcNativeTrust.Context(
+            isOutgoing: isOutgoing, isOneToOneChat: isOneToOneChat, isPeerBot: isPeerBot,
+            isAcceptedChat: isAcceptedChat)
     }
 
     @MainActor init(
@@ -42,6 +47,7 @@ struct WebxdcBubble: Equatable {
         isOutgoing: Bool = false,
         isOneToOneChat: Bool = false,
         isPeerBot: Bool = false,
+        isAcceptedChat: Bool = true,
         isPack: Bool = false,
         ready: Bool = true,
         canSend: Bool = true,
@@ -62,7 +68,8 @@ struct WebxdcBubble: Equatable {
         nativeType = WebxdcNativeStore.shared.nativeType(accountId: accountId, messageId: messageId)
 
         let trust = Self.nativeTrustContext(
-            isOutgoing: isOutgoing, isOneToOneChat: isOneToOneChat, isPeerBot: isPeerBot)
+            isOutgoing: isOutgoing, isOneToOneChat: isOneToOneChat, isPeerBot: isPeerBot,
+            isAcceptedChat: isAcceptedChat)
         if !isPack, ready, let type = nativeType, WebxdcNativeTrust.allows(type, in: trust) {
             switch type {
             case .askV1:
@@ -95,6 +102,41 @@ struct WebxdcBubble: Equatable {
                 }
                 askDraft = nil
                 askError = nil
+                askExpandedDetails = []
+                askResolvedExpanded = false
+            case .formV1:
+                if let reduced = FormStore.shared.state(accountId: accountId, messageId: messageId),
+                    reduced.snapshot != nil
+                {
+                    nativeCard = .form(reduced)
+                } else {
+                    nativeCard = nil
+                }
+                askDraft = nil
+                askError = nil
+                secretError = nil
+                askExpandedDetails = []
+                askResolvedExpanded = false
+            case .assistantTaskV1:
+                if let reduced = AssistantTaskStore.shared.state(accountId: accountId, messageId: messageId),
+                    reduced.snapshot != nil
+                {
+                    let stopPending = AssistantTaskStore.shared.isStopPending(
+                        accountId: accountId, messageId: messageId)
+                    nativeCard = .assistantTask(reduced, isStopPending: stopPending)
+                } else {
+                    nativeCard = nil
+                }
+                askDraft = nil
+                askError = nil
+                secretError = nil
+                askExpandedDetails = []
+                askResolvedExpanded = false
+            case .htmlV1(let aspectRatio):
+                nativeCard = .html(aspectRatio: aspectRatio)
+                askDraft = nil
+                askError = nil
+                secretError = nil
                 askExpandedDetails = []
                 askResolvedExpanded = false
             case .botConfigV1:
@@ -180,6 +222,52 @@ extension ChatRowLayout {
             secretCard = measured
             return measured.rect
         }
+        if let app, case .form(let state) = app.nativeCard,
+            let measured = FormCardView.measure(
+                accountId: app.key.accountId,
+                messageId: app.key.messageId,
+                state: state,
+                canSend: app.canSend,
+                isOutgoing: isOutgoing,
+                at: origin,
+                maxWidth: width,
+                style: style
+            )
+        {
+            formCard = measured
+            return measured.rect
+        }
+        if let app, case .assistantTask(let state, let isStopPending) = app.nativeCard,
+            let measured = AssistantTaskCardView.measure(
+                accountId: app.key.accountId,
+                chatId: message.chatId,
+                messageId: app.key.messageId,
+                state: state,
+                isStopPending: isStopPending,
+                canSend: app.canSend,
+                at: origin,
+                maxWidth: width,
+                style: style
+            )
+        {
+            assistantTaskCard = measured
+            return measured.rect
+        }
+        if let app, case .html(let aspectRatio) = app.nativeCard, let file = message.file {
+            let title = app.info?.name ?? WebxdcBubble.fallbackTitle(message)
+            let measured = HtmlCardView.measure(
+                accountId: app.key.accountId,
+                messageId: app.key.messageId,
+                file: file,
+                aspectRatio: aspectRatio,
+                title: title,
+                at: origin,
+                maxWidth: width,
+                style: style
+            )
+            htmlCard = measured
+            return measured.rect
+        }
         if ready, case .botConfig(let reduced) = app?.nativeCard, let snapshot = reduced.snapshot,
             let identity = app?.botIdentity
         {
@@ -237,6 +325,10 @@ extension ChatRowLayout {
             summaryText = String(localized: "Settings")
         } else if app?.nativeType == .secretV1 {
             summaryText = String(localized: "Secret request")
+        } else if app?.nativeType == .formV1 {
+            summaryText = String(localized: "Form")
+        } else if app?.nativeType == .assistantTaskV1 {
+            summaryText = String(localized: "Working…")
         } else {
             summaryText = app?.info?.summary.flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "App")
         }

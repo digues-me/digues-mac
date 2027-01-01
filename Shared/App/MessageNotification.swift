@@ -380,7 +380,11 @@ extension MessageNotification {
     static func isSilentNativeBotApp(
         _ chat: ChatInfo, accountId: Int, msgId: Int, client: any CoreClient
     ) async -> Bool {
-        guard chat.chatType == "Single",
+        let isSingle = chat.chatType == "Single"
+        let isTwoMemberGroup =
+            chat.chatType == "Group" && !chat.isSelfTalk && !chat.isDeviceChat
+            && (chat.contactIds.map { $0.count == 2 && $0.contains(1) } ?? false)
+        guard isSingle || isTwoMemberGroup,
             let message = try? await client.getMessage(accountId: accountId, messageId: msgId),
             !message.isOutgoing
         else { return false }
@@ -394,8 +398,8 @@ extension MessageNotification {
             }
             return message.isSilentNativeWebxdcCandidate
         }
-        // Human 1:1 chats: only silence verified `.presence` v1 archives on disk (never filename-only or pending pre-messages).
-        guard isDownloadedWebxdc, let file = message.file, FileManager.default.fileExists(atPath: file) else {
+        // Human 1:1 chats only: silence verified `.presence` v1 archives on disk.
+        guard isSingle, isDownloadedWebxdc, let file = message.file, FileManager.default.fileExists(atPath: file) else {
             return false
         }
         return await Self.isSilentArchiveOnDisk(file, allowBotTypes: false)

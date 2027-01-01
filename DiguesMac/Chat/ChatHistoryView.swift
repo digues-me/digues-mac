@@ -503,22 +503,26 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         let calls = store.calls
         let reactors = store.reactors
         _ = WebxdcNativeStore.shared.revision
+        _ = BotRuntimeRegistry.shared.cardsRevision(accountId: store.accountId, chatId: store.chatId)
+        _ = HtmlCardSnapshotCache.shared.revision
+        let isBotChat = store.isOneToOneBotChat
         let isOneToOneChat =
-            store.chat?.chatType == "Single" && store.chat?.isSelfTalk != true && store.chat?.isDeviceChat != true
-        let isPeerBot = store.peer?.isBot == true
+            isBotChat
+            || (store.chat?.chatType == "Single" && store.chat?.isSelfTalk != true && store.chat?.isDeviceChat != true)
+        let isAcceptedChat = store.chat.map { !$0.isContactRequest } ?? false
         let canSendWebxdc = ChatChange.canSendWebxdcUpdate(in: store.chat)
         let botAvatarRev =
-            isOneToOneChat && isPeerBot
+            isBotChat
             ? BotAvatarStore.shared.avatar(accountId: store.accountId, chatId: store.chatId)?.rev : nil
         let botIdentity: BotConfigCardView.BotIdentity? =
-            isOneToOneChat && isPeerBot
+            isBotChat
             ? BotConfigCardView.BotIdentity(
                 accountId: store.accountId,
                 chatId: store.chatId,
                 id: store.chat?.id ?? store.chatId,
-                name: store.chat?.name ?? store.peer?.displayName ?? "",
-                coreColor: store.chat?.color ?? store.peer?.color,
-                profileImage: store.chat?.profileImage ?? store.peer?.profileImage,
+                name: store.chat?.name ?? store.botPeer?.displayName ?? "",
+                coreColor: store.chat?.color ?? store.botPeer?.color,
+                profileImage: store.chat?.profileImage ?? store.botPeer?.profileImage,
                 avatarRev: botAvatarRev
             )
             : nil
@@ -544,16 +548,18 @@ final class ChatHistoryView: NSView, NSTableViewDataSource, NSTableViewDelegate 
                 if message.viewType == "Webxdc" {
                     let isPack = StickerPackInstall.isPack(message.fileName)
                     let ready = message.file != nil && (message.downloadState ?? "Done") == "Done"
+                    let isTrustedBotMessage = store.isTrustedBotSender(message)
                     options.webxdc = WebxdcBubble(
                         accountId: store.accountId,
                         messageId: message.id,
                         isOutgoing: message.isOutgoing,
                         isOneToOneChat: isOneToOneChat,
-                        isPeerBot: isPeerBot,
+                        isPeerBot: isTrustedBotMessage,
+                        isAcceptedChat: isAcceptedChat,
                         isPack: isPack,
                         ready: ready,
                         canSend: canSendWebxdc,
-                        botIdentity: isPack || message.isOutgoing ? nil : botIdentity)
+                        botIdentity: isPack || !isTrustedBotMessage ? nil : botIdentity)
                 }
                 if message.viewType == "Voice", let file = message.file {
                     options.voice = ChatBubbleVoice.Options(file: file, id: message.id, speed: player.speed)

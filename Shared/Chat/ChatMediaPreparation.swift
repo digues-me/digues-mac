@@ -79,6 +79,12 @@ extension ChatStore {
                 case .file where message.viewType == "Webxdc" && !message.isOutgoing && isOneToOneBotChat:
                     if let accountId {
                         let resolution = WebxdcNativeStore.shared.resolution(accountId: accountId, messageId: message.id)
+                        let info = WebxdcStore.shared.info(accountId: accountId, messageId: message.id)
+                        let needsPollLoad =
+                            resolution == .unsupported
+                            && (info == nil
+                                || (PollSchema.isDiguesPoll(info)
+                                    && PollStore.shared.state(accountId: accountId, messageId: message.id) == nil))
                         let needsNativeLoad =
                             resolution == nil
                             || (resolution == .supported(.askV1)
@@ -87,16 +93,31 @@ extension ChatStore {
                                 && BotAvatarStore.shared.avatar(accountId: accountId, chatId: message.chatId) == nil)
                             || (resolution == .supported(.botConfigV1)
                                 && BotConfigStore.shared.state(accountId: accountId, messageId: message.id) == nil)
+                            || (resolution == .supported(.assistantTaskV1)
+                                && AssistantTaskStore.shared.state(accountId: accountId, messageId: message.id)?.snapshot
+                                    == nil)
                             || (resolution == .supported(.secretV1)
                                 && SecretStore.shared.state(accountId: accountId, messageId: message.id)?.snapshot
                                     == nil)
+                            || (resolution == .supported(.formV1)
+                                && FormStore.shared.state(accountId: accountId, messageId: message.id)?.snapshot
+                                    == nil)
+                            || needsPollLoad
                         if needsNativeLoad {
                             group.addTask {
                                 let nativeType = await WebxdcNativeStore.shared.load(
                                     accountId: accountId, messageId: message.id, file: file)
-                                if nativeType != nil {
+                                if let nativeType {
                                     await PresenceStore.shared.markNativeSupported(
                                         accountId: accountId, chatId: message.chatId)
+                                    if nativeType != .presenceV1 {
+                                        await MainActor.run {
+                                            BotProfileIndex.shared.markBotChat(
+                                                accountId: accountId, chatId: message.chatId)
+                                            BotRuntimeRegistry.shared.ensureRuntime(
+                                                accountId: accountId, client: client)
+                                        }
+                                    }
                                 }
                                 if nativeType == .askV1 {
                                     await AskStore.shared.load(
@@ -109,8 +130,21 @@ extension ChatStore {
                                     await BotConfigStore.shared.load(
                                         accountId: accountId, chatId: message.chatId, messageId: message.id,
                                         client: client)
+                                } else if nativeType == .assistantTaskV1 {
+                                    await AssistantTaskStore.shared.load(
+                                        accountId: accountId, chatId: message.chatId, messageId: message.id,
+                                        client: client)
                                 } else if nativeType == .secretV1 {
                                     await SecretStore.shared.load(
+                                        accountId: accountId, messageId: message.id, client: client)
+                                } else if nativeType == .formV1 {
+                                    await FormStore.shared.load(
+                                        accountId: accountId, messageId: message.id, client: client)
+                                } else if case .htmlV1 = nativeType {
+                                    await WebxdcStore.shared.load(
+                                        accountId: accountId, messageId: message.id, client: client)
+                                } else if nativeType == nil {
+                                    await Self.prepareGenericWebxdcAndPoll(
                                         accountId: accountId, messageId: message.id, client: client)
                                 }
                             }
@@ -119,14 +153,27 @@ extension ChatStore {
                         nativeBotChatIds.insert(message.chatId)
                     }
                 case .file where message.viewType == "Webxdc":
-                    if let accountId,
-                        WebxdcNativeStore.shared.resolution(accountId: accountId, messageId: message.id) == nil
-                    {
-                        group.addTask {
-                            _ = await WebxdcNativeStore.shared.load(
-                                accountId: accountId, messageId: message.id, file: file)
+                    if let accountId {
+                        let needsNative =
+                            WebxdcNativeStore.shared.resolution(accountId: accountId, messageId: message.id) == nil
+                        let info = WebxdcStore.shared.info(accountId: accountId, messageId: message.id)
+                        let needsWebxdc =
+                            info == nil
+                            || (PollSchema.isDiguesPoll(info)
+                                && PollStore.shared.state(accountId: accountId, messageId: message.id) == nil)
+                        if needsNative || needsWebxdc {
+                            group.addTask {
+                                if needsNative {
+                                    _ = await WebxdcNativeStore.shared.load(
+                                        accountId: accountId, messageId: message.id, file: file)
+                                }
+                                if needsWebxdc {
+                                    await Self.prepareGenericWebxdcAndPoll(
+                                        accountId: accountId, messageId: message.id, client: client)
+                                }
+                            }
+                            running += 1
                         }
-                        running += 1
                     }
                 case .text, .file, .call, .location:
                     break
@@ -145,6 +192,17 @@ extension ChatStore {
         Task { [links] in
             // Turning received previews off stops the queue even while sending ones keep fetching allowed.
             for url in links.reversed() where LinkPreviewStore.isEnabled { _ = await LinkPreviewStore.load(url) }
+        }
+    }
+
+    private static func prepareGenericWebxdcAndPoll(accountId: Int, messageId: Int, client: (any CoreClient)?) async {
+        if WebxdcStore.shared.info(accountId: accountId, messageId: messageId) == nil {
+            await WebxdcStore.shared.load(accountId: accountId, messageId: messageId, client: client)
+        }
+        if PollSchema.isDiguesPoll(WebxdcStore.shared.info(accountId: accountId, messageId: messageId)),
+            PollStore.shared.state(accountId: accountId, messageId: messageId) == nil
+        {
+            await PollStore.shared.load(accountId: accountId, messageId: messageId, client: client)
         }
     }
 }

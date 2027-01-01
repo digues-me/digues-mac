@@ -12,11 +12,15 @@ struct WebxdcRealtimeFrame: Sendable, Equatable {
     let body: Data
 
     nonisolated static func encodeControl(sidHex: String, seq: UInt32, body: Data) -> Data? {
+        encode(type: controlType, sidHex: sidHex, seq: seq, body: body)
+    }
+
+    nonisolated static func encode(type: UInt8, sidHex: String, seq: UInt32, body: Data) -> Data? {
         guard sidHex.count == 32, let sidBytes = decodeHex(sidHex),
             headerBytes + body.count <= maxBytes
         else { return nil }
         var out = Data(capacity: headerBytes + body.count)
-        out.append(controlType)
+        out.append(type)
         out.append(sidBytes)
         var bigEndianSeq = seq.bigEndian
         withUnsafeBytes(of: &bigEndianSeq) { out.append(contentsOf: $0) }
@@ -25,9 +29,14 @@ struct WebxdcRealtimeFrame: Sendable, Equatable {
     }
 
     nonisolated static func decodeControl(_ data: Data) -> WebxdcRealtimeFrame? {
+        guard let frame = decodeAny(data), frame.type == controlType else { return nil }
+        return frame
+    }
+
+    nonisolated static func decodeAny(_ data: Data) -> WebxdcRealtimeFrame? {
         guard data.count >= headerBytes, data.count <= maxBytes else { return nil }
         let start = data.startIndex
-        guard data[start] == controlType else { return nil }
+        let type = data[start]
 
         let sidSlice = data[start + 1..<start + 17]
         let sid = sidSlice.map { String(format: "%02x", $0) }.joined()
@@ -37,7 +46,7 @@ struct WebxdcRealtimeFrame: Sendable, Equatable {
             | (UInt32(data[start + 19]) << 8)
             | UInt32(data[start + 20])
         let body = Data(data[start + headerBytes..<data.endIndex])
-        return WebxdcRealtimeFrame(type: controlType, sid: sid, seq: seq, body: body)
+        return WebxdcRealtimeFrame(type: type, sid: sid, seq: seq, body: body)
     }
 
     private nonisolated static func decodeHex(_ hex: String) -> Data? {

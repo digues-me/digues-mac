@@ -241,9 +241,7 @@ enum SecretReducer {
 
     private nonisolated static func exactInt(_ value: Any?) -> Int? {
         guard let num = value as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else { return nil }
-        let dbl = num.doubleValue
-        guard dbl.isFinite, floor(dbl) == dbl, dbl >= Double(Int.min), dbl <= Double(Int.max) else { return nil }
-        return Int(dbl)
+        return Int(exactly: num.doubleValue)
     }
 
     private nonisolated static func exactBool(_ value: Any?) -> Bool? {
@@ -478,12 +476,13 @@ enum SecretReducer {
 
         var cleaned: [String: String] = [:]
         for field in snapshot.fields {
-            let trimmed = (values[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty {
+            let raw = values[field.id] ?? ""
+            let value = field.kind == .secret ? raw : raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if value.isEmpty {
                 if !field.optional { return nil }
                 continue
             }
-            cleaned[field.id] = trimmed
+            cleaned[field.id] = value
         }
         guard !cleaned.isEmpty else { return nil }
 

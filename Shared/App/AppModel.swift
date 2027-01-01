@@ -151,9 +151,7 @@ final class AppModel {
             events.register { [weak self] in self?.notifyIfInactive($0) }
             WebxdcStore.shared.attach(client: session.client, events: events)
             PollStore.shared.attach(client: session.client, events: events)
-            AskStore.shared.attach(client: session.client, events: events)
-            SecretStore.shared.attach(client: session.client, events: events)
-            BotConfigStore.shared.attach(client: session.client, events: events)
+            BotRuntimeRegistry.shared.attach(client: session.client, events: events)
             PresenceStore.shared.attach(client: session.client, events: events)
             ViewOnceReaper.shared.attach(session.client)
             events.register { ViewOnceReaper.shared.handle($0) }
@@ -764,7 +762,7 @@ final class AppModel {
                 if !wasRunning { NotificationCenter.default.post(name: Self.networkStarted, object: session?.events) }
                 try? await client.startIOForAllAccounts()
                 if wasRunning, !ids.isEmpty {
-                    PresenceStore.shared.handleNetworkRestarted(accountIds: ids)
+                    PresenceStore.shared.handleNetworkRestarted()
                 }
                 if !showsWelcome { requestNotificationPermission() }
             } else {

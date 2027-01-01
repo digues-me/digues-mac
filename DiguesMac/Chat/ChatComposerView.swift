@@ -83,6 +83,7 @@ final class ChatComposerView: NSView, NSTextViewDelegate, NSPopoverDelegate {
     private var mediaPopover: NSPopover?
     private var attachmentSheet: ChatAttachmentSheet?
     var onShareLocation: (() -> Void)?
+    var onOpenBotConfig: (() -> Void)?
     private var alert: NSAlert?
     var canStage: Bool {
         enabled && !hasVoiceSession && buffer?.sending == false && buffer?.edit == nil && buffer?.needsDraftReview == false
@@ -745,6 +746,17 @@ final class ChatComposerView: NSView, NSTextViewDelegate, NSPopoverDelegate {
         guard enabled, incoming == nil, !editor.hasMarkedText(), let buffer,
             !buffer.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return }
+        if buffer.edit == nil, buffer.reply == nil, store.isWebxdcNativeBotChat {
+            let cmd = buffer.input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if cmd == "/config" || cmd == "/settings" {
+                PresenceStore.shared.publish(kind: .idle, accountId: store.accountId, chatId: store.chatId)
+                buffer.setInput("")
+                editor.string = ""
+                update()
+                onOpenBotConfig?()
+                return
+            }
+        }
         if buffer.edit == nil, InlineQuery.parse(buffer.input) != nil { return }
         if buffer.edit == nil {
             let baseline = MentionUsage.history(in: store.messages, roster: mentions).counts

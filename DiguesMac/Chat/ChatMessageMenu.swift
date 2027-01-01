@@ -194,6 +194,9 @@ extension ChatViewController {
             menu.addItem(ChatMenuItem(title, symbol: symbol, action: action))
         }
         add(String(localized: "Search in chat"), "magnifyingglass") { [weak self] in self?.findInChat() }
+        if store.isOneToOneBotChat, store.chat?.isContactRequest != true {
+            add(String(localized: "Settings"), "gearshape") { [weak self] in self?.openBotConfigSheet() }
+        }
         if let chat = store.chat {
             if chat.isMuted {
                 add(String(localized: "Unmute"), "bell") { [weak self] in self?.performChatChange(.mute(0)) }
