@@ -21,12 +21,13 @@ final class FormCardView: NSView {
     override var isFlipped: Bool { true }
 
     private static let maxCardWidth: CGFloat = 296
-    private static let titleFont = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
-    private static let bodyFont = NSFont.systemFont(ofSize: 12.5, weight: .regular)
-    private static let statusFont = NSFont.systemFont(ofSize: 12, weight: .medium)
-    private static let buttonFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
-    private static let buttonHeight: CGFloat = 34
+    private static let titleFont = MacTypography.chatHeaderTitle
+    private static let bodyFont = MacTypography.body
+    private static let statusFont = MacTypography.chatListDate
+    private static let buttonFont = MacTypography.chatHeaderTitle
+    private static let buttonHeight: CGFloat = 36
     private static let verticalGap: CGFloat = 8
+    private static let edgeBleed: CGFloat = 11
 
     private let titleLabel = NSTextField(wrappingLabelWithString: "")
     private let bodyLabel = NSTextField(wrappingLabelWithString: "")
@@ -42,6 +43,7 @@ final class FormCardView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
+        layer?.masksToBounds = false
 
         titleLabel.font = Self.titleFont
         titleLabel.maximumNumberOfLines = 2
@@ -287,8 +289,9 @@ final class FormCardView: NSView {
         if !actionButton.isHidden {
             y += Self.verticalGap
             actionDivider.isHidden = false
-            actionDivider.frame = CGRect(x: 0, y: y, width: width, height: 1)
-            actionButton.frame = CGRect(x: 0, y: y + 1, width: width, height: Self.buttonHeight - 1)
+            actionDivider.frame = CGRect(x: -Self.edgeBleed, y: y, width: width + Self.edgeBleed * 2, height: 1)
+            actionButton.frame = CGRect(
+                x: -Self.edgeBleed, y: y + 1, width: width + Self.edgeBleed * 2, height: Self.buttonHeight - 1)
         } else {
             actionDivider.isHidden = true
         }

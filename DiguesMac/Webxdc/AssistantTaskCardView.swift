@@ -196,11 +196,11 @@ final class AssistantTaskCardView: NSView {
     override var isFlipped: Bool { true }
 
     private static let maxCardWidth: CGFloat = 420
-    private static let sideInset: CGFloat = 10
-    private static let verticalInset: CGFloat = 8
-    private static let titleFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
-    private static let phraseFont = NSFont.systemFont(ofSize: 12, weight: .regular)
-    private static let stopFont = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+    private static let sideInset: CGFloat = 12
+    private static let verticalInset: CGFloat = 10
+    private static let titleFont = MacTypography.chatHeaderTitle
+    private static let phraseFont = MacTypography.chatListDate
+    private static let stopFont = MacTypography.chatHeaderTitle
 
     private let container = FlippedView()
     private let glyphSlot = NSView()
@@ -222,7 +222,8 @@ final class AssistantTaskCardView: NSView {
         wantsLayer = true
 
         container.wantsLayer = true
-        container.layer?.cornerRadius = 10
+        container.layer?.cornerRadius = 12
+        container.layer?.cornerCurve = .continuous
         container.layer?.masksToBounds = true
         addSubview(container)
 

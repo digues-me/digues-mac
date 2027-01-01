@@ -29,17 +29,19 @@ final class BotConfigCardView: NSView {
     private static let maxCardWidth: CGFloat = 292
     private static let avatarSize: CGFloat = 28
     private static let avatarGap: CGFloat = 10
-    private static let verticalGap: CGFloat = 10
-    private static let buttonHeight: CGFloat = 28
-    private static let titleFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
+    private static let verticalGap: CGFloat = 8
+    private static let buttonHeight: CGFloat = 36
+    private static let edgeBleed: CGFloat = 11
+    private static let titleFont = MacTypography.chatHeaderTitle
     private static let noticeFont = MacTypography.chatListDate
-    private static let closedFont = NSFont.systemFont(ofSize: 11, weight: .medium)
-    private static let buttonFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
+    private static let closedFont = MacTypography.chatListDate
+    private static let buttonFont = MacTypography.chatHeaderTitle
 
     private let avatar = AvatarView()
     private let titleLabel = NSTextField(wrappingLabelWithString: "")
     private let noticeLabel = NSTextField(wrappingLabelWithString: "")
     private let closedLabel = NSTextField(labelWithString: String(localized: "Closed"))
+    private let actionDivider = NSView()
     private let openButton = NSButton()
     private var currentStyle: Style?
     var onOpen: (() -> Void)?
@@ -49,6 +51,7 @@ final class BotConfigCardView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
+        layer?.masksToBounds = false
 
         titleLabel.font = Self.titleFont
         titleLabel.maximumNumberOfLines = 2
@@ -63,17 +66,17 @@ final class BotConfigCardView: NSView {
         closedLabel.font = Self.closedFont
         closedLabel.lineBreakMode = .byTruncatingTail
 
+        actionDivider.wantsLayer = true
+
         openButton.title = String(localized: "Open settings")
         openButton.font = Self.buttonFont
         openButton.isBordered = false
         openButton.wantsLayer = true
-        openButton.layer?.cornerRadius = Self.buttonHeight / 2
-        openButton.layer?.masksToBounds = true
         openButton.target = self
         openButton.action = #selector(openPressed)
         openButton.setAccessibilityLabel(String(localized: "Open settings"))
 
-        for child in [avatar, titleLabel, noticeLabel, closedLabel, openButton] {
+        for child in [avatar, titleLabel, noticeLabel, closedLabel, actionDivider, openButton] {
             addSubview(child)
         }
     }
@@ -148,22 +151,21 @@ final class BotConfigCardView: NSView {
     private func applyButtonAppearance() {
         guard let style = currentStyle else { return }
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            openButton.layer?.backgroundColor = style.accent.cgColor
-            let textColor = Self.contrastingInk(over: style.accent)
+            let hairline: NSColor =
+                style.dark
+                ? NSColor.white.withAlphaComponent(0.12)
+                : NSColor(srgbRed: 60 / 255, green: 60 / 255, blue: 67 / 255, alpha: 0.14)
+            actionDivider.layer?.backgroundColor = hairline.cgColor
+            actionDivider.isHidden = openButton.isHidden
+            openButton.layer?.backgroundColor = NSColor.clear.cgColor
             openButton.attributedTitle = NSAttributedString(
                 string: String(localized: "Open settings"),
                 attributes: [
                     .font: Self.buttonFont,
-                    .foregroundColor: textColor,
+                    .foregroundColor: style.accent,
                 ]
             )
         }
-    }
-
-    private static func contrastingInk(over background: NSColor) -> NSColor {
-        guard let rgb = background.usingColorSpace(.sRGB) else { return .white }
-        let luminance = 0.2126 * rgb.redComponent + 0.7152 * rgb.greenComponent + 0.0722 * rgb.blueComponent
-        return luminance > 0.62 ? .black : .white
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -198,10 +200,14 @@ final class BotConfigCardView: NSView {
 
         y += Self.verticalGap
         if !closedLabel.isHidden {
+            actionDivider.isHidden = true
             let closedHeight = ceil(Self.closedFont.ascender - Self.closedFont.descender + Self.closedFont.leading)
             closedLabel.frame = CGRect(x: 0, y: y, width: width, height: closedHeight)
         } else {
-            openButton.frame = CGRect(x: 0, y: y, width: width, height: Self.buttonHeight)
+            actionDivider.isHidden = false
+            actionDivider.frame = CGRect(x: -Self.edgeBleed, y: y, width: width + Self.edgeBleed * 2, height: 1)
+            openButton.frame = CGRect(
+                x: -Self.edgeBleed, y: y + 1, width: width + Self.edgeBleed * 2, height: Self.buttonHeight - 1)
         }
     }
 
