@@ -721,19 +721,23 @@ struct ChatRowLayout {
                 actionCloud(message, action: action, width: width, group: group, style: style, options: options)
                 return
             }
+            let isAssistantTask: Bool = {
+                if case .assistantTask = options.webxdc?.nativeCard { return true }
+                return false
+            }()
             // A captionless picture's reactions hang under the bubble, which loses its tail to them.
             let outside = message.reactionsOutsideBubble(album: album)
             self.position = outside ? position.mergedBelow : position
-            isGroupColumn = group
-            self.avatar = avatar ? message.sender : nil
+            isGroupColumn = isAssistantTask ? false : group
+            self.avatar = (!isAssistantTask && avatar) ? message.sender : nil
             isOutgoing = message.isOutgoing
             let failed = isOutgoing && message.state == 24
             let available = failed ? max(30, width - Self.failedColumn) : width
-            fill = isOutgoing ? style.outgoing : style.incoming
+            fill = isAssistantTask ? nil : (isOutgoing ? style.outgoing : style.incoming)
             selectionColor = isOutgoing ? style.outgoingSelection : style.incomingSelection
             let ink = isOutgoing ? style.outgoingText : style.incomingText
             let secondary = isOutgoing ? style.outgoingMeta : style.incomingMeta
-            let x: CGFloat = isOutgoing ? 11 : 17
+            let x: CGFloat = isAssistantTask ? 0 : (isOutgoing ? 11 : 17)
             let kind = BubbleContentKind(message, showsLargeEmoji: options.largeEmoji)
             let inset = DiguesMetrics.Bubble.backgroundInset + 2
             mediaInset = kind == .media ? 11 - inset : 0
@@ -741,8 +745,8 @@ struct ChatRowLayout {
             let mosaic = album.isEmpty ? [] : MediaSizing.albumTiles(for: album, maxWidth: mediaWidth)
             let mosaicBounds = mosaic.reduce(CGRect.null) { $0.union($1.frame) }
             let width = mosaic.isEmpty ? available : max(1, mosaicBounds.width - 2 * mediaInset)
-            var y: CGFloat = 8, used: CGFloat = 0
-            if name {
+            var y: CGFloat = isAssistantTask ? 0 : 8, used: CGFloat = 0
+            if name, !isAssistantTask {
                 let author = message.overrideSenderName ?? message.sender.displayName
                 let color = Self.peerColor(id: message.sender.id, coreColor: message.sender.color, style: style)
                 let block = add(author, font: Self.nameFont, color: color, width: width, at: CGPoint(x: x, y: y))
@@ -839,9 +843,16 @@ struct ChatRowLayout {
                 if assistantTaskCard != nil {
                     fill = nil
                     gradient = []
+                    isPill = true
+                    size = card.size
+                    gap = 6
+                    height = gap + size.height + 6
+                    return
                 }
                 used = max(used, card.width)
-                y = card.maxY + (assistantTaskCard != nil ? 0 : 4)
+                let isNativeInlineCard =
+                    askCard != nil || secretCard != nil || formCard != nil || botConfigCard != nil
+                y = card.maxY + (isNativeInlineCard ? 0 : 4)
             case .voice:
                 let controls = ChatBubbleVoice(
                     at: CGPoint(x: x, y: y), width: width, message: message, options: options.voice,
@@ -962,7 +973,11 @@ struct ChatRowLayout {
                 }
                 y += 26
             }
-            if kind != .call, assistantTaskCard == nil {
+            let hidesTimestamp =
+                kind == .call || assistantTaskCard != nil
+                || (caption.isEmpty
+                    && (askCard != nil || secretCard != nil || formCard != nil || botConfigCard != nil))
+            if !hidesTimestamp {
                 let stamp = message.date.formatted(date: .omitted, time: .shortened)
                 // A failed send shows its marker beside the bubble instead of a receipt.
                 let status = isOutgoing && !failed ? MessageDeliveryStatus(coreState: message.state) : nil

@@ -195,7 +195,7 @@ private final class CrispArcSpinnerView: NSView {
 final class AssistantTaskCardView: NSView {
     override var isFlipped: Bool { true }
 
-    private static let maxCardWidth: CGFloat = 340
+    private static let maxCardWidth: CGFloat = 420
     private static let sideInset: CGFloat = 10
     private static let verticalInset: CGFloat = 8
     private static let titleFont = NSFont.systemFont(ofSize: 13, weight: .semibold)

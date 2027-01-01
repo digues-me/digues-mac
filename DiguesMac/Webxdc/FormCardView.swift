@@ -25,7 +25,7 @@ final class FormCardView: NSView {
     private static let bodyFont = NSFont.systemFont(ofSize: 12.5, weight: .regular)
     private static let statusFont = NSFont.systemFont(ofSize: 12, weight: .medium)
     private static let buttonFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
-    private static let buttonHeight: CGFloat = 30
+    private static let buttonHeight: CGFloat = 34
     private static let verticalGap: CGFloat = 8
 
     private let titleLabel = NSTextField(wrappingLabelWithString: "")
@@ -33,6 +33,7 @@ final class FormCardView: NSView {
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
     private let statusIcon = NSImageView()
     private let statusLabel = NSTextField(labelWithString: "")
+    private let actionDivider = NSView()
     private let actionButton = NSButton()
 
     private var layoutModel: FormCardLayout?
@@ -61,15 +62,17 @@ final class FormCardView: NSView {
         statusLabel.font = Self.statusFont
         statusLabel.lineBreakMode = .byTruncatingTail
 
+        actionDivider.wantsLayer = true
+
         actionButton.font = Self.buttonFont
         actionButton.isBordered = false
         actionButton.wantsLayer = true
-        actionButton.layer?.cornerRadius = Self.buttonHeight / 2
+        actionButton.layer?.cornerRadius = 6
         actionButton.layer?.masksToBounds = true
         actionButton.target = self
         actionButton.action = #selector(actionPressed)
 
-        for child in [titleLabel, bodyLabel, errorLabel, statusIcon, statusLabel, actionButton] {
+        for child in [titleLabel, bodyLabel, errorLabel, statusIcon, statusLabel, actionDivider, actionButton] {
             addSubview(child)
         }
     }
@@ -232,8 +235,13 @@ final class FormCardView: NSView {
                 statusLabel.textColor = model.secondary
             }
 
-            let alpha: CGFloat = actionButton.isEnabled ? 0.16 : 0.08
-            actionButton.layer?.backgroundColor = model.accent.withAlphaComponent(alpha).cgColor
+            let hairline: NSColor =
+                model.isDark
+                ? NSColor.white.withAlphaComponent(0.12)
+                : NSColor(srgbRed: 60 / 255, green: 60 / 255, blue: 67 / 255, alpha: 0.14)
+            actionDivider.layer?.backgroundColor = hairline.cgColor
+            actionDivider.isHidden = actionButton.isHidden
+            actionButton.layer?.backgroundColor = NSColor.clear.cgColor
             let titleColor = actionButton.isEnabled ? model.accent : model.secondary
             actionButton.attributedTitle = NSAttributedString(
                 string: actionButton.title,
@@ -278,7 +286,11 @@ final class FormCardView: NSView {
 
         if !actionButton.isHidden {
             y += Self.verticalGap
-            actionButton.frame = CGRect(x: 0, y: y, width: width, height: Self.buttonHeight)
+            actionDivider.isHidden = false
+            actionDivider.frame = CGRect(x: 0, y: y, width: width, height: 1)
+            actionButton.frame = CGRect(x: 0, y: y + 1, width: width, height: Self.buttonHeight - 1)
+        } else {
+            actionDivider.isHidden = true
         }
     }
 
