@@ -245,7 +245,7 @@ extension ChatRowLayout {
                 state: state,
                 isStopPending: isStopPending,
                 canSend: app.canSend,
-                at: origin,
+                at: CGPoint(x: 0, y: origin.y),
                 maxWidth: width,
                 style: style
             )

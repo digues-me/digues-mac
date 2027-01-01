@@ -369,7 +369,6 @@ final class AssistantTaskCardView: NSView {
         currentState = snapshot.state
         currentStopPending = model.isStopPending
         isActive = snapshot.state.isActive
-        frame = model.rect
 
         titleLabel.stringValue = snapshot.title
         let showStop = snapshot.state.isActive && snapshot.canStop && !model.isStopPending && model.canSend

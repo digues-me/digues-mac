@@ -501,7 +501,6 @@ final class HtmlCardView: NSView {
 
     func configure(_ model: HtmlCardLayout) {
         layoutModel = model
-        frame = model.rect
         applyState(model)
         let scale = max(1, Int((window?.backingScaleFactor ?? 2).rounded()))
         let key = HtmlCardSnapshotCache.CacheKey(

@@ -567,6 +567,18 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
             let origin = row.origin(in: bounds.width)
             secretCard?.frame = rect.offsetBy(dx: origin.x, dy: origin.y)
         }
+        if let row, let rect = row.formCard?.rect {
+            let origin = row.origin(in: bounds.width)
+            formCard?.frame = rect.offsetBy(dx: origin.x, dy: origin.y)
+        }
+        if let row, let rect = row.assistantTaskCard?.rect {
+            let origin = row.origin(in: bounds.width)
+            assistantTaskCard?.frame = rect.offsetBy(dx: origin.x, dy: origin.y)
+        }
+        if let row, let rect = row.htmlCard?.rect {
+            let origin = row.origin(in: bounds.width)
+            htmlCard?.frame = rect.offsetBy(dx: origin.x, dy: origin.y)
+        }
         if let row, let rect = row.botConfigCard?.rect {
             let origin = row.origin(in: bounds.width)
             botConfigCard?.frame = rect.offsetBy(dx: origin.x, dy: origin.y)
@@ -1078,6 +1090,9 @@ final class ChatRowView: NSView, NSDraggingSource, NSMenuItemValidation {
         guard !selectionMode, !handledSelectionClick, let row, let message = row.entry.message, message.id > 0,
             askCard?.frame.contains(point) != true,
             secretCard?.frame.contains(point) != true,
+            formCard?.frame.contains(point) != true,
+            assistantTaskCard?.frame.contains(point) != true,
+            htmlCard?.frame.contains(point) != true,
             bodyBoundary(at: point, clamped: false) == nil,
             CGRect(origin: row.origin(in: bounds.width), size: row.size).contains(point), action(at: point) == nil
         else { return }

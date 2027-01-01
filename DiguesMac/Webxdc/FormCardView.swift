@@ -145,7 +145,6 @@ final class FormCardView: NSView {
             && layoutModel?.canSend == model.canSend
             && layoutModel?.isDark == model.isDark
         layoutModel = model
-        frame = model.rect
         if !sameCard {
             scheduleExpiryIfNeeded(model)
             applyContent(model)

@@ -836,8 +836,12 @@ struct ChatRowLayout {
             case .file where message.viewType == "Webxdc":
                 let card = addWebxdc(
                     options.webxdc, message: message, at: CGPoint(x: x, y: y), width: width, style: style, ready: ready)
+                if assistantTaskCard != nil {
+                    fill = nil
+                    gradient = []
+                }
                 used = max(used, card.width)
-                y = card.maxY + 4
+                y = card.maxY + (assistantTaskCard != nil ? 0 : 4)
             case .voice:
                 let controls = ChatBubbleVoice(
                     at: CGPoint(x: x, y: y), width: width, message: message, options: options.voice,
@@ -958,7 +962,7 @@ struct ChatRowLayout {
                 }
                 y += 26
             }
-            if kind != .call {
+            if kind != .call, assistantTaskCard == nil {
                 let stamp = message.date.formatted(date: .omitted, time: .shortened)
                 // A failed send shows its marker beside the bubble instead of a receipt.
                 let status = isOutgoing && !failed ? MessageDeliveryStatus(coreState: message.state) : nil

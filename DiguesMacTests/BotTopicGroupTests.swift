@@ -1,3 +1,4 @@
+import AppKit
 import Chatmail
 import Foundation
 import Testing
@@ -235,5 +236,131 @@ struct BotTopicGroupTests {
         let huge = FormValue.number(1e30)
         #expect(!huge.displayText.isEmpty)
         #expect(FormValue.number(42).displayText == "42")
+    }
+
+    @Test func assistantTaskAndFormCardsAlignWithGroupBubbleOriginAndRenderCleanly() async throws {
+        let accountId = 910_099
+        let chatId = 409
+        defer {
+            WebxdcNativeStore.shared.forget(accountId: accountId)
+            AssistantTaskStore.shared.forget(accountId: accountId)
+            FormStore.shared.forget(accountId: accountId)
+        }
+
+        let dir = FileManager.default.temporaryDirectory.appending(path: "bot-card-visual-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        func makeArchive(_ type: String) throws -> String {
+            let manifest = Data(#"{"schema":1,"type":"\#(type)","version":1}"#.utf8)
+            let name = Data("native.json".utf8)
+            var zip = Data()
+            func a16(_ v: UInt16) { zip.append(contentsOf: [UInt8(v & 0xFF), UInt8(v >> 8)]) }
+            func a32(_ v: UInt32) {
+                zip.append(contentsOf: [UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF), UInt8((v >> 16) & 0xFF), UInt8(v >> 24)])
+            }
+            a32(0x0403_4b50); a16(20); a16(0); a16(0); a16(0); a16(0); a32(0)
+            a32(UInt32(manifest.count)); a32(UInt32(manifest.count)); a16(UInt16(name.count)); a16(0)
+            zip.append(name); zip.append(manifest)
+            let centralStart = UInt32(zip.count)
+            a32(0x0201_4b50); a16(20); a16(20); a16(0); a16(0); a16(0); a16(0); a32(0)
+            a32(UInt32(manifest.count)); a32(UInt32(manifest.count)); a16(UInt16(name.count)); a16(0); a16(0)
+            a16(0); a16(0); a32(0); a32(0); zip.append(name)
+            let centralSize = UInt32(zip.count) - centralStart
+            a32(0x0605_4b50); a16(0); a16(0); a16(1); a16(1); a32(centralSize); a32(centralStart); a16(0)
+            let url = dir.appending(path: "\(type).xdc")
+            try zip.write(to: url)
+            return url.path
+        }
+
+        let taskFile = try makeArchive("assistant-task")
+        let formFile = try makeArchive("form")
+        _ = await WebxdcNativeStore.shared.load(accountId: accountId, messageId: 501, file: taskFile)
+        _ = await WebxdcNativeStore.shared.load(accountId: accountId, messageId: 502, file: formFile)
+
+        final class CardUpdateClient: CoreClient, Sendable {
+            func request<R: Decodable & Sendable>(
+                _ method: String, _ params: [any Encodable & Sendable], as: R.Type
+            ) async throws -> R {
+                if method == "get_webxdc_status_updates", let msgId = params[1] as? Int {
+                    let updates: String
+                    if msgId == 501 {
+                        updates =
+                            #"[{"serial":1,"payload":{"v":1,"seq":1,"state":"running","title":"Primera prova YNAB (només lectura)","statusLine":"un segon que t'ho miro amb calma","canStop":true}}]"#
+                    } else {
+                        updates =
+                            #"[{"serial":1,"payload":{"v":1,"seq":1,"state":"open","title":"Configuració YNAB","prompt":"Tria el pressupost per defecte","submitLabel":"Omplir","fields":[{"id":"budget","kind":"text","label":"Pressupost","required":true}]}}]"#
+                    }
+                    return try JSONDecoder().decode(R.self, from: JSONEncoder().encode(updates))
+                }
+                return try await MockRPCClient().request(method, params, as: R.self)
+            }
+        }
+        let cardClient = CardUpdateClient()
+        await AssistantTaskStore.shared.load(accountId: accountId, chatId: chatId, messageId: 501, client: cardClient)
+        await FormStore.shared.load(accountId: accountId, messageId: 502, client: cardClient)
+
+        let darkStyle = ChatRowStyle(isDark: true)
+        let taskMsg = try ChatHistoryFixture.message(
+            501, text: "", from: 77,
+            fields: ["chatId": chatId, "viewType": "Webxdc", "file": taskFile, "fileName": "a.task.xdc", "downloadState": "Done"])
+        let formMsg = try ChatHistoryFixture.message(
+            502, text: "", from: 77,
+            fields: ["chatId": chatId, "viewType": "Webxdc", "file": formFile, "fileName": "a.form.xdc", "downloadState": "Done"])
+
+        let paneWidth: CGFloat = 600
+        let textWidth = ChatRowLayout.textWidth(pane: paneWidth, group: true)
+
+        var taskOptions = ChatRowOptions()
+        taskOptions.webxdc = WebxdcBubble(
+            accountId: accountId, messageId: 501, isOutgoing: false, isOneToOneChat: true, isPeerBot: true)
+        let taskItem = HistoryItem.message(
+            taskMsg, position: .standalone, showsName: false, showsAvatar: true, groupColumn: true, key: 501)
+        let taskRow = ChatRowLayout(entry: .item(taskItem), width: textWidth, style: darkStyle, options: taskOptions)
+        #expect(taskRow.fill == nil)
+        #expect(taskRow.assistantTaskCard != nil)
+
+        var formOptions = ChatRowOptions()
+        formOptions.webxdc = WebxdcBubble(
+            accountId: accountId, messageId: 502, isOutgoing: false, isOneToOneChat: true, isPeerBot: true)
+        let formItem = HistoryItem.message(
+            formMsg, position: .standalone, showsName: false, showsAvatar: true, groupColumn: true, key: 502)
+        let formRow = ChatRowLayout(entry: .item(formItem), width: textWidth, style: darkStyle, options: formOptions)
+        #expect(formRow.formCard != nil)
+
+        let canvas = FlippedView(frame: CGRect(x: 0, y: 0, width: paneWidth, height: taskRow.height + formRow.height + 24))
+        canvas.wantsLayer = true
+        canvas.appearance = NSAppearance(named: .darkAqua)
+        canvas.layer?.backgroundColor = NSColor(srgbRed: 0.11, green: 0.11, blue: 0.12, alpha: 1).cgColor
+
+        let taskRowView = ChatRowView(frame: CGRect(x: 0, y: 8, width: paneWidth, height: taskRow.height))
+        taskRowView.appearance = canvas.appearance
+        taskRowView.show(taskRow)
+        taskRowView.layoutSubtreeIfNeeded()
+        canvas.addSubview(taskRowView)
+
+        let formRowView = ChatRowView(
+            frame: CGRect(x: 0, y: taskRowView.frame.maxY + 8, width: paneWidth, height: formRow.height))
+        formRowView.appearance = canvas.appearance
+        formRowView.show(formRow)
+        formRowView.layoutSubtreeIfNeeded()
+        canvas.addSubview(formRowView)
+
+        let taskOrigin = taskRow.origin(in: paneWidth)
+        let taskSubview = try #require(taskRowView.subviews.first { $0 is AssistantTaskCardView })
+        #expect(taskSubview.frame.minX >= taskOrigin.x)
+
+        let formOrigin = formRow.origin(in: paneWidth)
+        let formSubview = try #require(formRowView.subviews.first { $0 is FormCardView })
+        #expect(formSubview.frame.minX >= formOrigin.x)
+
+        if let rep = canvas.bitmapImageRepForCachingDisplay(in: canvas.bounds) {
+            canvas.cacheDisplay(in: canvas.bounds, to: rep)
+            if let png = rep.representation(using: .png, properties: [:]) {
+                try? FileManager.default.createDirectory(
+                    atPath: "/tmp/digues-mac-webxdc-parity", withIntermediateDirectories: true)
+                try? png.write(to: URL(fileURLWithPath: "/tmp/digues-mac-webxdc-parity/cards-dark.png"))
+            }
+        }
     }
 }
