@@ -32,6 +32,7 @@ import Sparkle
     @objc optional func openArchivedChats(_ sender: Any?)
     @objc optional func switchProfile(_ sender: Any?)
     @objc optional func toggleChatInfo(_ sender: Any?)
+    @objc optional func lockChats(_ sender: Any?)
     @objc optional func toggleReadChat(_ sender: Any?)
     @objc optional func toggleMuteChat(_ sender: Any?)
     @objc optional func togglePinChat(_ sender: Any?)
@@ -218,6 +219,10 @@ enum MainMenu {
         menu.addItem(
             withTitle: String(localized: "Chat Info"),
             action: #selector(DiguesMenuActions.toggleChatInfo(_:)), keyEquivalent: "i")
+        let lockChats = menu.addItem(
+            withTitle: String(localized: "Lock Chats"),
+            action: #selector(DiguesMenuActions.lockChats(_:)), keyEquivalent: "l")
+        lockChats.keyEquivalentModifierMask = [.command, .shift]
         menu.addItem(.separator())
 
         let read = menu.addItem(

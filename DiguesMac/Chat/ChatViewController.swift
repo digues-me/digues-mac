@@ -335,8 +335,12 @@ final class ChatViewController: NSViewController, QLPreviewPanelDataSource, QLPr
         composer.onResize = { [weak pane] in pane?.needsLayout = true }
         composer.onJump = { [weak self] in self?.jump(to: $0) }
         composer.onSend = { [weak self] in
-            self?.search.closeSearch(restoresFocus: false)
-            self?.history.jumpToLatest()
+            guard let self else { return }
+            self.search.closeSearch(restoresFocus: false)
+            self.history.jumpToLatest()
+            if ChatLockPreferences.isLocked(accountId: self.store.accountId, chatId: self.store.chatId) {
+                MacChatLockSession.shared.recordActivity(accountId: self.store.accountId)
+            }
         }
         history.player.onError = { [weak composer] in composer?.showVoiceError($0) }
         composer.stopPlayback = { [weak history] in history?.player.stop() }

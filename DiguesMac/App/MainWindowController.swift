@@ -80,6 +80,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, Digu
         let next = model.phase
         guard next != shown else { return }
         shown = next
+        MacChatLockSession.shared.lock()
         pendingWorkspace = nil
         switch next {
         case .starting:
@@ -426,6 +427,10 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, Digu
         togglePeerInfo(chatId: chatId)
     }
 
+    @objc func lockChats(_ sender: Any?) {
+        activeWorkspace?.split.lockChatsNow()
+    }
+
     @objc func toggleReadChat(_ sender: Any?) {
         activeWorkspace?.split.list.toggleReadSelectedChat()
     }
@@ -520,6 +525,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, Digu
             let showing = activeWorkspace?.profile?.chatId == chatId
             menuItem.title = showing ? String(localized: "Hide Chat Info") : String(localized: "Show Chat Info")
             return true
+        case #selector(lockChats(_:)):
+            return activeWorkspace?.split.canLockChatsNow == true
         case #selector(toggleReadChat(_:)):
             guard let item = activeWorkspace?.split.list.selectedChatItem else {
                 menuItem.title = String(localized: "Mark as Read")
@@ -621,7 +628,11 @@ private final class MainWorkspaceViewController: NSViewController {
         profileAuthTask?.cancel()
         profileAuthTask = nil
         if profile?.chatId == chatId { hidePeerInfo(); return }
-        if ChatLockPreferences.isLocked(accountId: accountId, chatId: chatId), split.currentChatId != chatId {
+        let isLocked = ChatLockPreferences.isLocked(accountId: accountId, chatId: chatId)
+        let authorizedInImmediateMode = split.currentChatId == chatId && split.lockSession.timeout == .immediately
+        if isLocked, !authorizedInImmediateMode, !split.lockSession.recordActivity(accountId: accountId) {
+            let authAccountId = accountId
+            let authLockGeneration = split.lockSession.lockGeneration
             profileAuthTask = Task { [weak self] in
                 do {
                     try await DeviceOwner.confirm(String(localized: "Unlock this chat"))
@@ -630,7 +641,12 @@ private final class MainWorkspaceViewController: NSViewController {
                     return
                 }
                 if !NSApp.isActive { MacPrivacyCover.show() }
-                guard !Task.isCancelled, let self else { return }
+                guard !Task.isCancelled, let self,
+                    self.accountId == authAccountId,
+                    case .ready(authAccountId) = self.model.phase,
+                    self.split.lockSession.lockGeneration == authLockGeneration
+                else { return }
+                self.split.lockSession.unlock(accountId: authAccountId)
                 self.presentPeerInfo(chatId: chatId)
             }
             return

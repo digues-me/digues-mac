@@ -142,13 +142,23 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
     var onEditFolder: ((ChatFolder) -> Void)?
     /// Called from a folder pill's context menu to open Chat Folders settings.
     var onShowFolderSettings: (() -> Void)?
+    /// Called when the user clicks the header button to immediately lock all unlocked chats.
+    var onLockChats: (() -> Void)?
+    var showsLockChatsButton = false {
+        didSet {
+            guard oldValue != showsLockChatsButton, isViewLoaded else { return }
+            updateHeaderMode()
+        }
+    }
 
     // Header: "Chats" with archive and compose, or "Archived Chats" with back and mark-all-read; search under it in the main list.
     private let composeButton = NSButton()
     private let archiveButton = NSButton()
+    private let lockChatsButton = NSButton()
     private let backButton = NSButton()
     private let archiveReadAllButton = NSButton()
-    private lazy var header = SidebarHeader(back: backButton, trailing: [archiveReadAllButton, archiveButton, composeButton])
+    private lazy var header = SidebarHeader(
+        back: backButton, trailing: [archiveReadAllButton, lockChatsButton, archiveButton, composeButton])
     private let scopes = NSSegmentedControl()
     private var labelledScopesWidth: CGFloat = 0
     private var searchField: NSSearchField { header.search }
@@ -392,6 +402,13 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
         archiveButton.menu = archiveButtonMenu
         archiveButton.isHidden = true
 
+        lockChatsButton.image = NSImage(
+            systemSymbolName: "lock.open.fill", accessibilityDescription: String(localized: "Lock Chats"))
+        lockChatsButton.toolTip = String(localized: "Lock Chats")
+        lockChatsButton.target = self
+        lockChatsButton.action = #selector(lockChatsTapped)
+        lockChatsButton.isHidden = true
+
         backButton.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: String(localized: "Back"))
         backButton.toolTip = String(localized: "Back to Chats")
         backButton.target = self
@@ -408,6 +425,7 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
         tableView.onColors = { [weak self] colors in
             self?.composeButton.contentTintColor = colors.accent
             self?.archiveButton.contentTintColor = colors.accent
+            self?.lockChatsButton.contentTintColor = colors.accent
             self?.backButton.contentTintColor = colors.accent
             self?.archiveReadAllButton.contentTintColor = colors.accent
             self?.folderBar.colors = colors
@@ -933,6 +951,7 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
         searchField.isHidden = isArchived || isCompact
         composeButton.isHidden = isArchived
         archiveButton.isHidden = mode != .main || !hasArchivedChats
+        lockChatsButton.isHidden = !showsLockChatsButton || isCompact || isArchived
         backButton.isHidden = !isArchived
         header.title.stringValue = isArchived ? String(localized: "Archived Chats") : String(localized: "Chats")
         archiveReadAllButton.isHidden = !isArchived || (archivedStore?.unread ?? 0) == 0
@@ -972,6 +991,8 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
         archivedLoop = ObservationLoop { [weak self] in self?.applyArchivedRows() }
         return archive
     }
+
+    @objc private func lockChatsTapped() { onLockChats?() }
 
     @objc func openArchivedChats() {
         onReveal?()

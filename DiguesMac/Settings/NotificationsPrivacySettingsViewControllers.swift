@@ -252,12 +252,18 @@ final class PrivacySettingsViewController: NSViewController {
     private let model: AppModel
     private var phaseLoop: ObservationLoop?
     private var lockSyncLoop: ObservationLoop?
+    private var lockSessionToken: UUID?
     private var loadTask: Task<Void, Never>?
     private var readReceiptsTask: Task<Void, Never>?
     private var loadedAccountId: Int?
     /// Last successfully read core value; nil until read so a failed read is never saved back.
     private var loadedReadReceipts: Bool?
 
+    private let lockTimeoutLabel = NSTextField(labelWithString: String(localized: "Lock Chats After"))
+    private let lockTimeoutPopup = NSPopUpButton()
+    private let lockTimeoutNote = NSTextField(
+        wrappingLabelWithString: String(
+            localized: "Locked chats stay unlocked until this time passes, or until your Mac sleeps or locks."))
     private lazy var lockICloudCheck = NSButton(
         checkboxWithTitle: String(localized: "Sync locked chats with iCloud Drive"), target: self,
         action: #selector(lockICloudToggled))
@@ -289,7 +295,7 @@ final class PrivacySettingsViewController: NSViewController {
     init(model: AppModel) {
         self.model = model
         super.init(nibName: nil, bundle: nil)
-        preferredContentSize = NSSize(width: 540, height: 430)
+        preferredContentSize = NSSize(width: 540, height: 500)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -297,6 +303,7 @@ final class PrivacySettingsViewController: NSViewController {
     isolated deinit {
         phaseLoop?.cancel()
         lockSyncLoop?.cancel()
+        if let lockSessionToken { MacChatLockSession.shared.removeStateObserver(lockSessionToken) }
         loadTask?.cancel()
         readReceiptsTask?.cancel()
     }
@@ -336,15 +343,34 @@ final class PrivacySettingsViewController: NSViewController {
         cleanRow.spacing = 8
         cleanReceivedLinksNote.font = .systemFont(ofSize: 11)
         cleanReceivedLinksNote.textColor = .secondaryLabelColor
+        lockTimeoutLabel.font = MacTypography.body
+        lockTimeoutLabel.textColor = .labelColor
+        lockTimeoutPopup.target = self
+        lockTimeoutPopup.action = #selector(lockTimeoutChanged)
+        lockTimeoutPopup.setAccessibilityLabel(String(localized: "Lock Chats After"))
+        for option in MacChatLockTimeout.allCases {
+            let item = NSMenuItem(title: option.localizedTitle, action: nil, keyEquivalent: "")
+            item.representedObject = option.rawValue
+            lockTimeoutPopup.menu?.addItem(item)
+        }
+        let lockTimeoutRow = NSStackView(views: [lockTimeoutLabel, lockTimeoutPopup])
+        lockTimeoutRow.orientation = .horizontal
+        lockTimeoutRow.alignment = .centerY
+        lockTimeoutRow.spacing = 10
+        lockTimeoutNote.font = .systemFont(ofSize: 11)
+        lockTimeoutNote.textColor = .secondaryLabelColor
         lockICloudNote.font = .systemFont(ofSize: 11)
         lockICloudNote.textColor = .secondaryLabelColor
         let stack = NSStackView(views: [
-            hidden, lockICloudCheck, lockICloudNote, relay, readReceiptsCheck, readReceiptsNote, sends, linkPreviewsCheck,
-            linkPreviewsNote, cleanRow, cleanReceivedLinksCheck, cleanReceivedLinksNote, statusLabel,
+            hidden, lockTimeoutRow, lockTimeoutNote, lockICloudCheck, lockICloudNote, relay, readReceiptsCheck,
+            readReceiptsNote, sends, linkPreviewsCheck, linkPreviewsNote, cleanRow, cleanReceivedLinksCheck,
+            cleanReceivedLinksNote, statusLabel,
         ])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 8
+        stack.setCustomSpacing(4, after: lockTimeoutRow)
+        stack.setCustomSpacing(12, after: lockTimeoutNote)
         stack.setCustomSpacing(16, after: lockICloudNote)
         stack.setCustomSpacing(16, after: readReceiptsNote)
         stack.setCustomSpacing(16, after: linkPreviewsNote)
@@ -357,16 +383,17 @@ final class PrivacySettingsViewController: NSViewController {
             stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 28),
             stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -28),
             stack.bottomAnchor.constraint(lessThanOrEqualTo: root.bottomAnchor, constant: -24),
+            lockTimeoutNote.widthAnchor.constraint(equalTo: stack.widthAnchor),
             lockICloudNote.widthAnchor.constraint(equalTo: stack.widthAnchor),
             readReceiptsNote.widthAnchor.constraint(equalTo: stack.widthAnchor),
             linkPreviewsNote.widthAnchor.constraint(equalTo: stack.widthAnchor),
             cleanReceivedLinksNote.widthAnchor.constraint(equalTo: stack.widthAnchor),
-
         ])
 
         view = root
         phaseLoop = ObservationLoop { [weak self] in self?.observePhase() }
         lockSyncLoop = ObservationLoop { [weak self] in self?.refreshLockSync() }
+        lockSessionToken = MacChatLockSession.shared.addStateObserver { [weak self] in self?.syncLockTimeout() }
         reloadValues()
     }
 
@@ -390,6 +417,7 @@ final class PrivacySettingsViewController: NSViewController {
     }
 
     private func reloadValues() {
+        syncLockTimeout()
         cleanLinksCheck.state = UserDefaults.standard.bool(forKey: PastedLinkCleaner.preferenceKey) ? .on : .off
         cleanReceivedLinksCheck.state = UserDefaults.standard.bool(forKey: PastedLinkCleaner.receivedKey) ? .on : .off
         filterButton.isEnabled = linkCleaningEnabled && filterDownload == nil
@@ -509,6 +537,20 @@ final class PrivacySettingsViewController: NSViewController {
             )
         case .failed(let message):
             lockICloudNote.stringValue = String(localized: "Couldn't sync with iCloud Drive: \(message)")
+        }
+    }
+
+    @objc private func lockTimeoutChanged() {
+        guard let raw = lockTimeoutPopup.selectedItem?.representedObject as? String,
+            let timeout = MacChatLockTimeout(rawValue: raw)
+        else { return }
+        MacChatLockSession.shared.timeout = timeout
+    }
+
+    private func syncLockTimeout() {
+        let raw = MacChatLockSession.shared.timeout.rawValue
+        if let idx = lockTimeoutPopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == raw }) {
+            lockTimeoutPopup.selectItem(at: idx)
         }
     }
 

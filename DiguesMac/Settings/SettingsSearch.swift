@@ -112,6 +112,7 @@ enum SettingsSearch {
                 Option("Remove tracking from pasted links"), Option("Received Links"), Option("Custom filter list"),
                 Option("Always Relay Calls"),
                 Option("Hide in App Switcher"),
+                Option("Lock Chats After", "lock timeout auto privacy"),
                 Option("Sync locked chats with iCloud Drive", "icloud lock privacy"),
             ]
         case .notifications:

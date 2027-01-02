@@ -378,6 +378,9 @@ final class ChatComposition {
     }
 
     static func withAccountRemoval(_ account: Int, remove: () async throws -> Void) async throws {
+        if MacChatLockSession.shared.unlockedAccountId == account {
+            MacChatLockSession.shared.lock()
+        }
         removingAccounts.insert(account)
         defer { removingAccounts.remove(account) }
         // Let submitted sends finish using their files before core closes the account.
