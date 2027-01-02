@@ -27,6 +27,7 @@ final class ChatFolderEditorSheetController: NSViewController, NSTextFieldDelega
     private let customColorCheck = NSImageView()
     private let customColorWell = NSColorWell()
     private var updatingColorWell = false
+    private let hideFromAllSwitch = NSSwitch()
     let saveButton = NSButton()
     private let cancelButton = NSButton()
 
@@ -258,14 +259,32 @@ final class ChatFolderEditorSheetController: NSViewController, NSTextFieldDelega
         form.addArrangedSubview(customRow)
         customRow.widthAnchor.constraint(equalTo: form.widthAnchor).isActive = true
 
+        let hideLabel = NSTextField(labelWithString: String(localized: "Hide from All"))
+        hideLabel.font = .preferredFont(forTextStyle: .body)
+        hideFromAllSwitch.target = self
+        hideFromAllSwitch.action = #selector(hideFromAllToggled(_:))
+        hideFromAllSwitch.setAccessibilityLabel(String(localized: "Hide from All"))
+        let hideRow = NSStackView(views: [hideLabel, NSView(), hideFromAllSwitch])
+        hideRow.orientation = .horizontal
+        hideRow.alignment = .centerY
+        hideRow.spacing = 8
+        form.setCustomSpacing(20, after: customRow)
+        form.addArrangedSubview(hideRow)
+        hideRow.widthAnchor.constraint(equalTo: form.widthAnchor).isActive = true
+        form.note(String(localized: "Chats in this folder will not appear in All Chats."))
+
         if editing != nil {
             let deleteButton = NSButton(
                 title: String(localized: "Delete Folder"), target: self, action: #selector(deleteFolder))
             deleteButton.bezelStyle = .push
             deleteButton.hasDestructiveAction = true
-            form.setCustomSpacing(24, after: customRow)
+            if let last = form.arrangedSubviews.last { form.setCustomSpacing(24, after: last) }
             form.addArrangedSubview(deleteButton)
         }
+    }
+
+    @objc private func hideFromAllToggled(_ sender: NSSwitch) {
+        draft.hideFromAllChats = sender.state == .on
     }
 
     private func selectColor(_ color: ChatFolderColor?) {
@@ -288,6 +307,7 @@ final class ChatFolderEditorSheetController: NSViewController, NSTextFieldDelega
         rebuildIncluded()
         rebuildExcluded()
         refreshColorSection()
+        hideFromAllSwitch.state = draft.hideFromAllChats ? .on : .off
         saveButton.isEnabled = draft.isValid
     }
 

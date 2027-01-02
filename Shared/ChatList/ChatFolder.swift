@@ -343,6 +343,8 @@ struct ChatFolder: Identifiable, Codable, Hashable, Sendable {
     var excludedChatIds: [Int]
     var includedChatKeys: [String]
     var excludedChatKeys: [String]
+    /// When true, chats matching this folder are hidden from the All Chats tab.
+    var hideFromAllChats: Bool
     /// Non-nil when created from a recommended preset, so it hides from Recommended Folders.
     var presetKey: String?
 
@@ -356,6 +358,7 @@ struct ChatFolder: Identifiable, Codable, Hashable, Sendable {
         excludedChatIds: [Int] = [],
         includedChatKeys: [String] = [],
         excludedChatKeys: [String] = [],
+        hideFromAllChats: Bool = false,
         presetKey: String? = nil
     ) {
         self.id = id
@@ -367,6 +370,7 @@ struct ChatFolder: Identifiable, Codable, Hashable, Sendable {
         self.excludedChatIds = excludedChatIds
         self.includedChatKeys = includedChatKeys
         self.excludedChatKeys = excludedChatKeys
+        self.hideFromAllChats = hideFromAllChats
         self.presetKey = presetKey
     }
 
@@ -382,6 +386,7 @@ struct ChatFolder: Identifiable, Codable, Hashable, Sendable {
         excludedChatIds = try container.decode([Int].self, forKey: .excludedChatIds)
         includedChatKeys = try container.decode([String].self, forKey: .includedChatKeys)
         excludedChatKeys = try container.decode([String].self, forKey: .excludedChatKeys)
+        hideFromAllChats = (try? container.decodeIfPresent(Bool.self, forKey: .hideFromAllChats)) ?? false
         presetKey = try container.decodeIfPresent(String.self, forKey: .presetKey)
     }
 

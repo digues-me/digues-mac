@@ -22,7 +22,8 @@ final class ChatListStore {
             case let (.chat(x), .chat(y)):
                 x.id == y.id && x.lastUpdated == y.lastUpdated && x.summaryText2 == y.summaryText2
                     && x.summaryText1 == y.summaryText1 && x.freshMessageCounter == y.freshMessageCounter
-                    && x.isPinned == y.isPinned && x.isMuted == y.isMuted && x.summaryStatus == y.summaryStatus
+                    && x.isPinned == y.isPinned && x.isMuted == y.isMuted && x.isArchived == y.isArchived
+                    && x.summaryStatus == y.summaryStatus
                     && x.name == y.name && x.color == y.color && x.avatarPath == y.avatarPath
                     && x.isContactRequest == y.isContactRequest
             case let (.archive(u1, n1), .archive(u2, n2)): u1 == u2 && n1 == n2
@@ -431,7 +432,7 @@ final class ChatListStore {
     private func previousVisibleSummary(in chatId: Int, before messageId: Int) async -> (
         text: String, media: ChatListMediaPreview?, isAnchorOnly: Bool
     )? {
-        guard let ids = try? await client.request("get_message_ids", [accountId, chatId, 0, 0], as: [Int].self) else {
+        guard let ids = try? await client.getMessageIds(accountId: accountId, chatId: chatId) else {
             return nil
         }
         let allEarlier: [Int]

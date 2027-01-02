@@ -288,7 +288,10 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
 
     var selectedChatItem: ChatListItem? {
         guard let selectedChatId else { return nil }
-        return activeStore.item(selectedChatId) ?? store.item(selectedChatId) ?? archivedStore?.item(selectedChatId)
+        return activeStore.item(selectedChatId)
+            ?? store.item(selectedChatId)
+            ?? archivedStore?.item(selectedChatId)
+            ?? store.archivedChats.first(where: { $0.id == selectedChatId })
     }
 
     var isShowingArchived: Bool { mode == .archived }
@@ -589,7 +592,7 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
 
     func toggleArchiveSelectedChat() {
         guard let item = selectedChatItem else { return }
-        activeStore.setArchived(item.id, !activeStore.archived)
+        activeStore.setArchived(item.id, !item.isArchived)
     }
 
     func deleteSelectedChat() {
@@ -677,12 +680,14 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
     }
 
     private var mainRows: [ChatListStore.Row] {
-        if case .folder = folderTab, folders.hasFolders {
-            return folders.filteredRows(from: store.rows, archivedChats: store.archivedChats, for: folderTab)
+        let rows =
+            folders.hasFolders
+            ? folders.filteredRows(from: store.rows, archivedChats: store.archivedChats, for: folderTab)
+            : store.rows
+        if case .allChats = folderTab, archiveMode == .hidden, case .archive? = rows.first {
+            return Array(rows.dropFirst())
         }
-        let all = store.rows
-        if archiveMode == .hidden, case .archive? = all.first { return Array(all.dropFirst()) }
-        return all
+        return rows
     }
 
     private func applyFolders() {
@@ -1649,9 +1654,9 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
             ],
             trailing: [
                 RevealAction(
-                    title: list.archived ? String(localized: "Unarchive") : String(localized: "Archive"),
+                    title: item.isArchived ? String(localized: "Unarchive") : String(localized: "Archive"),
                     symbol: "archivebox", tone: .inactive
-                ) { list.setArchived(item.id, !list.archived) },
+                ) { list.setArchived(item.id, !item.isArchived) },
                 RevealAction(title: String(localized: "Delete"), symbol: "trash", tone: .destructive) { [weak self] in
                     self?.confirmDelete(item)
                 },
@@ -1808,7 +1813,7 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
                 action: #selector(contextToggleLock))
             addMenuItem(
                 to: menu,
-                title: activeStore.archived ? String(localized: "Unarchive") : String(localized: "Archive"),
+                title: item.isArchived ? String(localized: "Unarchive") : String(localized: "Archive"),
                 symbol: "archivebox",
                 action: #selector(contextToggleArchive))
             if item.isMuted {
@@ -1955,7 +1960,7 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
 
     @objc private func contextToggleArchive() {
         guard let item = contextMenuItem else { return }
-        activeStore.setArchived(item.id, !activeStore.archived)
+        activeStore.setArchived(item.id, !item.isArchived)
     }
 
     @objc private func contextDelete() {

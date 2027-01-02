@@ -608,4 +608,39 @@ struct ChatFolderTests {
         #expect(bound.includedChatIds == [99])
         #expect(storeB.updatedAt == stampBeforeBind)
     }
+
+    @Test func hideFromAllChatsExcludesMatchingChatsFromAllTabAndBadgeAndDecodesLegacyFalse() throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let defaults = try #require(UserDefaults(suiteName: "test-hide-all-\(UUID().uuidString)"))
+        let store = ChatFolderStore(accountId: 12, defaults: defaults, localDirectory: dir, cloudDirectoryProvider: { nil })
+
+        let bot = try makeChat(id: 11, name: "Cabreta Comptable", chatType: "Group", unread: 2)
+        let friend = try makeChat(id: 20, name: "Marta", chatType: "Single", unread: 1)
+        var folder = ChatFolder(title: "Llop", color: .green, hideFromAllChats: true)
+        folder.include(bot)
+        store.create(folder)
+
+        let rows: [ChatListStore.Row] = [.archive(unread: 0, names: []), .chat(bot), .chat(friend)]
+        let allRows = store.filteredRows(from: rows, for: .allChats)
+        #expect(allRows.count == 2)
+        if case .archive = allRows[0] {} else { Issue.record("Expected archive row to remain in All Chats") }
+        #expect(allRows[1].chat?.id == 20)
+
+        let folderRows = store.filteredRows(from: rows, for: .folder(folder.id))
+        #expect(folderRows.compactMap(\.chat?.id) == [11])
+
+        let allBadge = store.unreadBadge(in: rows, for: .allChats)
+        #expect(allBadge.count == 1)
+        let folderBadge = store.unreadBadge(in: rows, for: .folder(folder.id))
+        #expect(folderBadge.count == 1)
+
+        // Legacy snapshots without `hideFromAllChats` decode cleanly as false.
+        let encoded = try JSONEncoder().encode(folder)
+        let jsonString = try #require(String(data: encoded, encoding: .utf8))
+            .replacingOccurrences(of: ",\"hideFromAllChats\":true", with: "")
+            .replacingOccurrences(of: "\"hideFromAllChats\":true,", with: "")
+        let decoded = try JSONDecoder().decode(ChatFolder.self, from: Data(jsonString.utf8))
+        #expect(!decoded.hideFromAllChats)
+    }
 }

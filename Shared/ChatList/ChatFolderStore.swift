@@ -136,7 +136,12 @@ final class ChatFolderStore {
     ) -> [ChatListStore.Row] {
         switch tab {
         case .allChats:
-            return rows
+            let hiding = folders.filter(\.hideFromAllChats)
+            guard !hiding.isEmpty else { return rows }
+            return rows.filter { row in
+                guard let chat = row.chat else { return true }
+                return !hiding.contains { $0.matches(chat) }
+            }
         case .folder(let id):
             guard let folder = folder(id: id) else { return rows }
             var matched: [ChatListItem] = []
@@ -166,12 +171,14 @@ final class ChatFolderStore {
     ) -> (count: Int, hasUnmuted: Bool) {
         switch tab {
         case .allChats:
+            let hiding = folders.filter(\.hideFromAllChats)
             var count = 0
             var hasUnmuted = false
             var seen = Set<Int>()
             for row in rows {
                 guard let chat = row.chat, !chat.isArchived, seen.insert(chat.id).inserted, chat.freshMessageCounter > 0
                 else { continue }
+                if !hiding.isEmpty, hiding.contains(where: { $0.matches(chat) }) { continue }
                 count += 1
                 if !chat.isMuted { hasUnmuted = true }
             }
