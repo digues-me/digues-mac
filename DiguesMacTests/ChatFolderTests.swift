@@ -572,4 +572,40 @@ struct ChatFolderTests {
         #expect(decoded.folders[0].color == nil)
         #expect(decoded.folders[1].color == .custom(0x1E88E5))
     }
+
+    @Test func reconcileChatKeysSyncsRenamedChatsAndBindsLocalIdsWithoutCloudBump() throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let defaults = try #require(UserDefaults(suiteName: "test-reconcile-\(UUID().uuidString)"))
+        let store = ChatFolderStore(accountId: 7, defaults: defaults, localDirectory: dir, cloudDirectoryProvider: { nil })
+
+        let original = try makeChat(id: 42, name: "Comptabilitat", chatType: "Group")
+        var folder = ChatFolder(title: "Llop", color: .green)
+        folder.include(original)
+        store.create(folder)
+
+        let beforeRenameDate = store.updatedAt
+        let renamed = try makeChat(id: 42, name: "Cabreta Comptable", chatType: "Group")
+        store.reconcileChatKeys(with: [renamed])
+
+        let updated = try #require(store.folders.first)
+        #expect(updated.includedChatKeys.contains("group:cabreta comptable"))
+        #expect(store.updatedAt >= beforeRenameDate)
+
+        // Another device pulling only sync keys binds its local id without bumping updatedAt.
+        let dirB = tempDir()
+        defer { try? FileManager.default.removeItem(at: dirB) }
+        let defaultsB = try #require(UserDefaults(suiteName: "test-reconcile-b-\(UUID().uuidString)"))
+        let storeB = ChatFolderStore(accountId: 8, defaults: defaultsB, localDirectory: dirB, cloudDirectoryProvider: { nil })
+        storeB.create(
+            ChatFolder(
+                title: "Llop", color: .green, includedChatIds: [], includedChatKeys: ["group:cabreta comptable"]))
+        let stampBeforeBind = storeB.updatedAt
+        let onDeviceB = try makeChat(id: 99, name: "Cabreta Comptable", chatType: "Group")
+        storeB.reconcileChatKeys(with: [onDeviceB])
+
+        let bound = try #require(storeB.folders.first)
+        #expect(bound.includedChatIds == [99])
+        #expect(storeB.updatedAt == stampBeforeBind)
+    }
 }

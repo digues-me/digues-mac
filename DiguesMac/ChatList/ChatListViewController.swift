@@ -687,6 +687,9 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
 
     private func applyFolders() {
         _ = (folders.folders, folders.tabOrder, folders.showFolderTags, store.rows, store.archivedChats)
+        if store.isLoaded, !folders.folders.isEmpty {
+            folders.reconcileChatKeys(with: store.allChatsIncludingArchived)
+        }
         if !folders.orderedTabs.contains(folderTab) {
             folderTab = .allChats
         }

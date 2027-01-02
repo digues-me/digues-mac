@@ -265,6 +265,68 @@ final class ChatFolderStore {
         persist()
     }
 
+    /// Keeps cross-device `folderSyncKey` entries up to date when an included or excluded chat is renamed,
+    /// and binds local `chatId`s on this device for keys synced from other devices.
+    func reconcileChatKeys(with chats: [ChatListItem]) {
+        guard !folders.isEmpty, !chats.isEmpty else { return }
+        var byId: [Int: ChatListItem] = [:]
+        byId.reserveCapacity(chats.count)
+        for chat in chats { byId[chat.id] = chat }
+
+        var nextFolders = folders
+        var keysChanged = false
+        var localIdsChanged = false
+
+        for idx in nextFolders.indices {
+            for id in nextFolders[idx].includedChatIds {
+                guard let chat = byId[id] else { continue }
+                let key = chat.folderSyncKey
+                if !nextFolders[idx].includedChatKeys.contains(key) {
+                    nextFolders[idx].includedChatKeys.append(key)
+                    keysChanged = true
+                }
+            }
+            for id in nextFolders[idx].excludedChatIds {
+                guard let chat = byId[id] else { continue }
+                let key = chat.folderSyncKey
+                if !nextFolders[idx].excludedChatKeys.contains(key) {
+                    nextFolders[idx].excludedChatKeys.append(key)
+                    keysChanged = true
+                }
+            }
+            let excludedKeySet = Set(nextFolders[idx].excludedChatKeys)
+            if !excludedKeySet.isEmpty {
+                for chat in chats where excludedKeySet.contains(chat.folderSyncKey) {
+                    if !nextFolders[idx].excludedChatIds.contains(chat.id) {
+                        nextFolders[idx].excludedChatIds.append(chat.id)
+                        localIdsChanged = true
+                    }
+                }
+            }
+            let includedKeySet = Set(nextFolders[idx].includedChatKeys)
+            if !includedKeySet.isEmpty {
+                for chat in chats
+                where includedKeySet.contains(chat.folderSyncKey)
+                    && !excludedKeySet.contains(chat.folderSyncKey)
+                    && !nextFolders[idx].excludedChatIds.contains(chat.id)
+                {
+                    if !nextFolders[idx].includedChatIds.contains(chat.id) {
+                        nextFolders[idx].includedChatIds.append(chat.id)
+                        localIdsChanged = true
+                    }
+                }
+            }
+        }
+
+        guard keysChanged || localIdsChanged else { return }
+        folders = nextFolders
+        if keysChanged {
+            persist()
+        } else {
+            saveLocal()
+        }
+    }
+
     // MARK: Snapshot & Local Persistence
 
     var snapshot: ChatFolderSnapshot {
