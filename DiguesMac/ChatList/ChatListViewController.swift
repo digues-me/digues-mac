@@ -62,6 +62,8 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
     private var archivedLoop: ObservationLoop?
     private var cleansReceived = UserDefaults.standard.bool(forKey: PastedLinkCleaner.receivedKey)
     private var filterRevision = TrackingFilterStore.shared.revision
+    private var botAvatarRevision = BotAvatarStore.shared.revision
+    private var botProfileRevision = BotProfileIndex.shared.revision
     private var searchTask: Task<Void, Never>?
     private var contactOpenTask: Task<Void, Never>?
 
@@ -196,6 +198,7 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
             ObservationLoop { [weak self] in self?.applyUnread() },
             ObservationLoop { [weak self] in self?.applySearchState() },
             ObservationLoop { [weak self] in self?.applyLinkFilterChange() },
+            ObservationLoop { [weak self] in self?.applyBotPresentationChange() },
         ]
         NotificationCenter.default.addObserver(
             self, selector: #selector(linkPreferencesChanged), name: UserDefaults.didChangeNotification,
@@ -244,6 +247,21 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
                 guard let cell = self.tableView.view(atColumn: 0, row: index, makeIfNecessary: false) else { continue }
                 self.configure(cell, self.rows[index])
             }
+        }
+    }
+
+    private func applyBotPresentationChange() {
+        let avatarRev = BotAvatarStore.shared.revision
+        let profileRev = BotProfileIndex.shared.revision
+        guard avatarRev != botAvatarRevision || profileRev != botProfileRevision else { return }
+        botAvatarRevision = avatarRev
+        botProfileRevision = profileRev
+        guard isViewLoaded, mode != .search else { return }
+        let visible = tableView.rows(in: tableView.visibleRect)
+        guard visible.length > 0 else { return }
+        for index in visible.location..<(visible.location + visible.length) where rows.indices.contains(index) {
+            guard let cell = tableView.view(atColumn: 0, row: index, makeIfNecessary: false) else { continue }
+            configure(cell, rows[index])
         }
     }
 

@@ -540,4 +540,36 @@ struct ChatFolderTests {
         #expect(!storeC.syncWithICloud)
         #expect(storeC.folders.isEmpty)
     }
+
+    @Test func expandedColorPaletteAndCustomHexRoundTrip() throws {
+        #expect(ChatFolderColor.presets.count == 23)
+        for preset in ChatFolderColor.presets {
+            let encoded = try JSONEncoder().encode(preset)
+            let decoded = try JSONDecoder().decode(ChatFolderColor.self, from: encoded)
+            #expect(decoded == preset)
+        }
+        let custom = ChatFolderColor.custom(0x3A7B5C)
+        let data = try JSONEncoder().encode(custom)
+        #expect(String(data: data, encoding: .utf8) == "\"#3A7B5C\"")
+        let decodedCustom = try JSONDecoder().decode(ChatFolderColor.self, from: data)
+        #expect(decodedCustom == custom)
+        #expect(decodedCustom.customRGBHex == 0x3A7B5C)
+    }
+
+    @Test func snapshotWithUnknownFutureColorDecodesWithoutBreakingSync() throws {
+        let f1 = ChatFolder(title: "Comptabilitat", color: .blue, includeCategories: [.groups])
+        let f2 = ChatFolder(title: "Custom", color: .custom(0x1E88E5), includeCategories: [.contacts])
+        let snap = ChatFolderSnapshot(
+            updatedAt: Date(timeIntervalSince1970: 1000),
+            folders: [f1, f2],
+            tabOrder: [.allChats, .folder(f1.id), .folder(f2.id)],
+            showFolderTags: true)
+        let encoded = try String(decoding: JSONEncoder().encode(snap), as: UTF8.self)
+        let mutated = encoded.replacingOccurrences(of: "\"blue\"", with: "\"futureNeonColor\"")
+        let decoded = try JSONDecoder().decode(ChatFolderSnapshot.self, from: Data(mutated.utf8))
+        #expect(decoded.folders.count == 2)
+        #expect(decoded.folders[0].title == "Comptabilitat")
+        #expect(decoded.folders[0].color == nil)
+        #expect(decoded.folders[1].color == .custom(0x1E88E5))
+    }
 }

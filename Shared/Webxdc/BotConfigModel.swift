@@ -110,6 +110,7 @@ struct BotConfigSnapshot: Sendable, Equatable {
     let seq: Int
     let state: BotConfigCardState
     let title: String
+    let isSubbot: Bool
     let notice: String?
     let documents: [BotConfigDocument]
     let routines: [BotConfigRoutine]
@@ -122,6 +123,7 @@ struct BotConfigSnapshot: Sendable, Equatable {
         seq: Int,
         state: BotConfigCardState,
         title: String,
+        isSubbot: Bool = false,
         notice: String?,
         documents: [BotConfigDocument],
         routines: [BotConfigRoutine],
@@ -133,6 +135,7 @@ struct BotConfigSnapshot: Sendable, Equatable {
         self.seq = seq
         self.state = state
         self.title = title
+        self.isSubbot = isSubbot
         self.notice = notice
         self.documents = documents
         self.routines = routines
@@ -256,6 +259,15 @@ enum BotConfigReducer {
             let state = BotConfigCardState(rawValue: rawState),
             let title = sanitize(raw["title"], min: 1, max: 80, multiline: false)
         else { return nil }
+
+        let isSubbot: Bool
+        if isAbsent(raw["subbot"]) {
+            isSubbot = false
+        } else if let b = strictBool(raw["subbot"]) {
+            isSubbot = b
+        } else {
+            return nil
+        }
 
         let notice: String?
         if isAbsent(raw["notice"]) {
@@ -471,6 +483,7 @@ enum BotConfigReducer {
             seq: seq,
             state: state,
             title: title,
+            isSubbot: isSubbot,
             notice: notice,
             documents: documents,
             routines: routines,

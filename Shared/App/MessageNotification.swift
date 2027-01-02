@@ -48,18 +48,19 @@ enum MessageNotification {
     /// `hideBody` keeps the sender/chat identity while replacing the message or attachment text with a generic label.
     static func content(
         _ info: MessageNotificationInfo, accountId: Int, chatId: Int, msgId: Int, profile: String?, preview: Bool,
-        hideBody: Bool = false, allowsReply: Bool = false
+        hideBody: Bool = false, allowsReply: Bool = false, suppressGroupSender: Bool = false
     ) -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
         if preview {
+            let effectivePrefix = suppressGroupSender ? nil : info.summaryPrefix
             let names = NotificationNames(title: info.chatName, senderName: info.chatName, recipientAccountName: profile)
             content.title = names.title ?? info.chatName
-            if let prefix = info.summaryPrefix, !prefix.isEmpty { content.subtitle = prefix }
+            if let prefix = effectivePrefix, !prefix.isEmpty { content.subtitle = prefix }
             if hideBody {
                 content.body = String(localized: "New message", bundle: bundle)
             } else {
                 content.body =
-                    MessageMarkup.actionPreview(info.summaryText, by: info.summaryPrefix ?? info.chatName)
+                    MessageMarkup.actionPreview(info.summaryText, by: effectivePrefix ?? info.chatName)
                     ?? MessageMarkup.preview(info.summaryText)
                 if allowsReply { content.categoryIdentifier = replyCategory }
             }
@@ -206,10 +207,25 @@ enum MessageNotification {
     }
 
     /// Resolves the group message sender's contact info so the notification can show their photo or initials.
+    /// Known 2-member private subbots omit the parent bot sender so notifications show the subbot's own name and photo.
     static func sender(
         for info: MessageNotificationInfo, chat: ChatInfo, accountId: Int, msgId: Int, client: any CoreClient
     ) async -> NotificationSender? {
         guard chat.chatType != "Single", let prefix = info.summaryPrefix, !prefix.isEmpty else { return nil }
+        if chat.chatType == "Group" {
+            let key = "\(accountId):\(chat.id)"
+            let subbots =
+                (AppGroup.defaults?.stringArray(forKey: "digues.bots.subbotChats.v1")
+                    ?? UserDefaults.standard.stringArray(forKey: "digues.bots.subbotChats.v1")) ?? []
+            if subbots.contains(key),
+                let contactIds = try? await client.request("get_chat_contacts", [accountId, chat.id], as: [Int].self)
+            {
+                let distinct = Set(contactIds)
+                if distinct.count == 2, distinct.contains(1) {
+                    return nil
+                }
+            }
+        }
         let message = try? await client.getMessage(accountId: accountId, messageId: msgId)
         let isOverridden = message?.overrideSenderName != nil
         return NotificationSender(
@@ -514,13 +530,14 @@ extension MessageNotification {
                             ? await resolvingSummary(
                                 rawInfo, accountId: message.accountId, msgId: message.msgId, client: client)
                             : rawInfo
-                        content = self.content(
-                            info, accountId: message.accountId, chatId: message.chatId, msgId: message.msgId, profile: profile,
-                            preview: showsSender, hideBody: !showsBody, allowsReply: !isLocked && allowsReply(chat))
                         if showsSender {
                             messageSender = await sender(
                                 for: info, chat: chat, accountId: message.accountId, msgId: message.msgId, client: client)
                         }
+                        content = self.content(
+                            info, accountId: message.accountId, chatId: message.chatId, msgId: message.msgId, profile: profile,
+                            preview: showsSender, hideBody: !showsBody, allowsReply: !isLocked && allowsReply(chat),
+                            suppressGroupSender: chat.chatType == "Group" && messageSender == nil)
                     }
                     bannerId = identifier(accountId: message.accountId, msgId: message.msgId)
                 }

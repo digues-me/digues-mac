@@ -240,6 +240,23 @@ import Observation
             var foundAnyNative = false
             var sawUndownloaded = false
 
+            guard
+                let chatContacts = try? await client.request("get_chat_contacts", [accountId, chatId], as: [Int].self)
+            else { return }
+            let distinctContacts = Set(chatContacts)
+            let isEligibleMembership: Bool =
+                if isGroup {
+                    distinctContacts.count == 2 && distinctContacts.contains(1)
+                } else {
+                    // Delta Chat `get_chat_contacts` omits SELF (1) for Single chats.
+                    distinctContacts.count == 1 || (distinctContacts.count == 2 && distinctContacts.contains(1))
+                }
+            guard isEligibleMembership,
+                let botContactId = distinctContacts.first(where: { $0 != 1 }),
+                let botPeer = try? await client.peerContact(accountId: accountId, contactId: botContactId),
+                botPeer.isBot
+            else { return }
+
             var offset = 0
             while offset < orderedIds.count && (presenceAnchorId == nil || avatarCandidates.isEmpty) {
                 let batch = Array(orderedIds[offset..<min(offset + 32, orderedIds.count)])
@@ -250,7 +267,9 @@ import Observation
                 else { return }
 
                 for id in batch {
-                    guard case .message(let message) = byId[id], !message.isOutgoing else { continue }
+                    guard case .message(let message) = byId[id], !message.isOutgoing,
+                        message.sender.id == botContactId
+                    else { continue }
                     if (message.downloadState ?? "Done") != "Done" || message.file == nil {
                         sawUndownloaded = true
                         continue

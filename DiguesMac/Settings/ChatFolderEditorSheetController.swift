@@ -24,6 +24,9 @@ final class ChatFolderEditorSheetController: NSViewController, NSTextFieldDelega
     private let excludedList = NSStackView()
     private let colorHeaderPreview = FolderColorPreviewView()
     private var swatches: [FolderColorSwatchButton] = []
+    private let customColorCheck = NSImageView()
+    private let customColorWell = NSColorWell()
+    private var updatingColorWell = false
     let saveButton = NSButton()
     private let cancelButton = NSButton()
 
@@ -157,6 +160,11 @@ final class ChatFolderEditorSheetController: NSViewController, NSTextFieldDelega
         refresh()
     }
 
+    override func viewWillDisappear() {
+        super.viewWillDisappear()
+        customColorWell.deactivate()
+    }
+
     private func buildForm() {
         form.heading(String(localized: "Folder Name"))
         nameField.stringValue = draft.title
@@ -203,37 +211,76 @@ final class ChatFolderEditorSheetController: NSViewController, NSTextFieldDelega
         form.addArrangedSubview(colorHeader)
         colorHeader.widthAnchor.constraint(equalTo: form.widthAnchor).isActive = true
 
-        let swatchRow = NSStackView()
-        swatchRow.orientation = .horizontal
-        swatchRow.alignment = .centerY
-        swatchRow.distribution = .equalSpacing
-        for color in ChatFolderColor.allCases {
-            let swatch = FolderColorSwatchButton(color: color) { [weak self] chosen in
-                self?.selectColor(chosen)
+        let swatchItems: [ChatFolderColor?] = ChatFolderColor.presets.map { Optional($0) } + [nil]
+        let swatchGrid = NSStackView()
+        swatchGrid.orientation = .vertical
+        swatchGrid.alignment = .leading
+        swatchGrid.spacing = 6
+        for rowStart in stride(from: 0, to: swatchItems.count, by: 8) {
+            let row = NSStackView()
+            row.orientation = .horizontal
+            row.alignment = .centerY
+            row.distribution = .equalSpacing
+            for item in swatchItems[rowStart..<min(rowStart + 8, swatchItems.count)] {
+                let swatch = FolderColorSwatchButton(color: item) { [weak self] chosen in
+                    self?.selectColor(chosen)
+                }
+                swatches.append(swatch)
+                row.addArrangedSubview(swatch)
             }
-            swatches.append(swatch)
-            swatchRow.addArrangedSubview(swatch)
+            swatchGrid.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: swatchGrid.widthAnchor).isActive = true
         }
-        let noTag = FolderColorSwatchButton(color: nil) { [weak self] chosen in
-            self?.selectColor(chosen)
-        }
-        swatches.append(noTag)
-        swatchRow.addArrangedSubview(noTag)
-        form.addArrangedSubview(swatchRow)
-        swatchRow.widthAnchor.constraint(equalTo: form.widthAnchor).isActive = true
+        form.addArrangedSubview(swatchGrid)
+        swatchGrid.widthAnchor.constraint(equalTo: form.widthAnchor).isActive = true
+
+        let customLabel = NSTextField(labelWithString: String(localized: "Custom Color"))
+        customLabel.font = .preferredFont(forTextStyle: .body)
+        customColorCheck.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)
+        customColorCheck.setAccessibilityElement(false)
+        customColorCheck.symbolConfiguration = .init(pointSize: 12, weight: .semibold)
+        customColorCheck.contentTintColor = .controlAccentColor
+        customColorCheck.isHidden = true
+        customColorWell.supportsAlpha = false
+        customColorWell.target = self
+        customColorWell.action = #selector(customColorChanged(_:))
+        customColorWell.setAccessibilityLabel(String(localized: "Custom Color"))
+        customColorWell.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            customColorWell.widthAnchor.constraint(equalToConstant: 44),
+            customColorWell.heightAnchor.constraint(equalToConstant: 24),
+        ])
+        let customRow = NSStackView(views: [customLabel, NSView(), customColorCheck, customColorWell])
+        customRow.orientation = .horizontal
+        customRow.alignment = .centerY
+        customRow.spacing = 8
+        form.setCustomSpacing(12, after: swatchGrid)
+        form.addArrangedSubview(customRow)
+        customRow.widthAnchor.constraint(equalTo: form.widthAnchor).isActive = true
 
         if editing != nil {
             let deleteButton = NSButton(
                 title: String(localized: "Delete Folder"), target: self, action: #selector(deleteFolder))
             deleteButton.bezelStyle = .push
             deleteButton.hasDestructiveAction = true
-            form.setCustomSpacing(24, after: swatchRow)
+            form.setCustomSpacing(24, after: customRow)
             form.addArrangedSubview(deleteButton)
         }
     }
 
     private func selectColor(_ color: ChatFolderColor?) {
         draft.color = color
+        refreshColorSection()
+    }
+
+    @objc private func customColorChanged(_ sender: NSColorWell) {
+        guard !updatingColorWell,
+            let srgb = sender.color.usingColorSpace(.sRGB)
+        else { return }
+        let r = UInt32(max(0, min(255, round(srgb.redComponent * 255))))
+        let g = UInt32(max(0, min(255, round(srgb.greenComponent * 255))))
+        let b = UInt32(max(0, min(255, round(srgb.blueComponent * 255))))
+        draft.color = .custom((r << 16) | (g << 8) | b)
         refreshColorSection()
     }
 
@@ -248,6 +295,23 @@ final class ChatFolderEditorSheetController: NSViewController, NSTextFieldDelega
         for swatch in swatches {
             swatch.isSelectedSwatch = swatch.color == draft.color
         }
+        let isCustom = draft.color?.isCustom == true
+        customColorCheck.isHidden = !isCustom
+        updatingColorWell = true
+        let dark = view.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        if let rawHex = draft.color?.customRGBHex {
+            customColorWell.color = NSColor(
+                srgbRed: CGFloat((rawHex >> 16) & 0xFF) / 255,
+                green: CGFloat((rawHex >> 8) & 0xFF) / 255,
+                blue: CGFloat(rawHex & 0xFF) / 255,
+                alpha: 1
+            )
+        } else if let color = draft.color {
+            customColorWell.color = NSColor(color.color(isDark: dark))
+        } else {
+            customColorWell.color = .controlAccentColor
+        }
+        updatingColorWell = false
         let trimmed = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
         colorHeaderPreview.configure(title: trimmed.isEmpty ? String(localized: "Tag") : trimmed, color: draft.color)
     }

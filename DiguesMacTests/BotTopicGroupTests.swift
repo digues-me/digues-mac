@@ -363,4 +363,48 @@ struct BotTopicGroupTests {
             }
         }
     }
+
+    @Test func subbotIndexMarksRevokesAndHidesGroupSenderInChatListCell() throws {
+        let accountId = 910_055
+        let chatId = 555
+        defer { BotProfileIndex.shared.forget(accountId: accountId) }
+
+        BotProfileIndex.shared.markSubbotChat(accountId: accountId, chatId: chatId)
+        #expect(BotProfileIndex.shared.isKnownSubbotChat(accountId: accountId, chatId: chatId))
+
+        let json = """
+            {"id": 555, "name": "Cabreta Comptable", "chatType": "Group", "color": "#3085be",
+             "isGroup": true, "isMuted": false, "isArchived": false, "isPinned": false, "isSelfTalk": false,
+             "isDeviceTalk": false, "isContactRequest": false, "freshMessageCounter": 0,
+             "summaryText1": "El Llop", "summaryText2": "no s'ha escrit res a ynab", "summaryStatus": 10}
+            """
+        let item = try JSONDecoder().decode(ChatListItem.self, from: Data(json.utf8))
+        let cell = ChatListCellView()
+        cell.configure(item, accountId: accountId)
+        let senderField = cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "El Llop" }
+        #expect(senderField == nil)
+
+        BotProfileIndex.shared.revokeSubbotChat(accountId: accountId, chatId: chatId)
+        #expect(!BotProfileIndex.shared.isKnownSubbotChat(accountId: accountId, chatId: chatId))
+        #expect(BotProfileIndex.shared.isRevokedSubbotChat(accountId: accountId, chatId: chatId))
+        // Revocation is irreversible.
+        BotProfileIndex.shared.markSubbotChat(accountId: accountId, chatId: chatId)
+        #expect(!BotProfileIndex.shared.isKnownSubbotChat(accountId: accountId, chatId: chatId))
+    }
+
+    @Test func botConfigSnapshotParsesExplicitSubbotFlag() throws {
+        let snap = try #require(
+            BotConfigReducer.parseSnapshot([
+                "v": 1, "seq": 1, "state": "open", "title": "Cabreta Comptable",
+                "subbot": true, "documents": [], "routines": [], "settings": [],
+            ]))
+        #expect(snap.isSubbot)
+
+        let defaultSnap = try #require(
+            BotConfigReducer.parseSnapshot([
+                "v": 1, "seq": 1, "state": "open", "title": "Main Bot",
+                "documents": [], "routines": [], "settings": [],
+            ]))
+        #expect(!defaultSnap.isSubbot)
+    }
 }

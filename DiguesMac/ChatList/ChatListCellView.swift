@@ -69,6 +69,7 @@ final class ChatListCellView: NSTableCellView, SidebarThemedCell {
     private let pin = NSImageView()
     var menuForCell: ((ChatListCellView) -> NSMenu?)?
     private var item: ChatListItem?
+    private var accountId: Int?
     private var isLocked = false
     private var mediaPreview: ChatListMediaPreview?
     private var selfName: String?
@@ -164,6 +165,7 @@ final class ChatListCellView: NSTableCellView, SidebarThemedCell {
         mediaPreview: ChatListMediaPreview? = nil, tags: [ChatFolder] = [], isLocked: Bool = false
     ) {
         self.item = item
+        self.accountId = accountId
         self.isLocked = isLocked
         self.selfName = selfName
         self.mediaPreview = isLocked ? nil : mediaPreview
@@ -269,9 +271,14 @@ final class ChatListCellView: NSTableCellView, SidebarThemedCell {
     /// Core puts its translated "Draft" (or the sender) in summaryText1; the state tells a draft apart.
     private var isDraft: Bool { item?.summaryStatus == 19 }  // DC_STATE_OUT_DRAFT
 
-    /// Groups name the sender on a line of its own, above a one-line message.
+    /// Groups name the sender on a line of its own, above a one-line message; known subbots omit the parent bot name.
     private var senderOnOwnLine: Bool {
         guard let item, !isDraft, !item.summaryText1.isEmpty, actionPreview == nil else { return false }
+        if item.chatType == "Group", let accountId,
+            BotProfileIndex.shared.isKnownSubbotChat(accountId: accountId, chatId: item.id)
+        {
+            return false
+        }
         return item.chatType != "Single"
     }
 

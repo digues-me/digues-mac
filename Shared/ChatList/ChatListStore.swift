@@ -45,6 +45,7 @@ final class ChatListStore {
     }
     private(set) var directContacts: [Int: Int] = [:]
     private var checkedDirectContactIds: Set<Int> = []
+    private var checkedGroupChatIds: Set<Int> = []
     /// Miniature media thumbnails (photo, video, GIF, image file) keyed by chat id for active and archived chats.
     private(set) var mediaPreviews: [Int: ChatListMediaPreview] = [:]
     private(set) var searchSuggestions: [ChatListItem] = []
@@ -301,30 +302,77 @@ final class ChatListStore {
                 else { return nil }
                 return (chat.id, contactId)
             }
-            if !singleDirectChats.isEmpty {
+            let groupChatIdsToCheck = chats.compactMap { row -> Int? in
+                guard let chat = row.chat,
+                    chat.chatType == "Group",
+                    !chat.isContactRequest,
+                    !BotProfileIndex.shared.isRevokedSubbotChat(accountId: accountId, chatId: chat.id),
+                    !checkedGroupChatIds.contains(chat.id)
+                else { return nil }
+                return chat.id
+            }
+            if !singleDirectChats.isEmpty || !groupChatIdsToCheck.isEmpty {
                 botAvatarScanTask?.cancel()
                 let acct = accountId
                 let rpc = client
                 let reloadEdit = edit
                 let uncheckedIds = singleDirectChats.map(\.contactId)
                 botAvatarScanTask = Task { @MainActor [weak self] in
-                    let contacts = await rpc.peerContacts(accountId: acct, ids: uncheckedIds)
+                    let contacts = uncheckedIds.isEmpty ? [] : await rpc.peerContacts(accountId: acct, ids: uncheckedIds)
                     guard let self, !Task.isCancelled, reloadEdit == self.edits else { return }
                     for contact in contacts {
                         self.checkedDirectContactIds.insert(contact.id)
                     }
                     let botContactIds = Set(contacts.filter(\.isBot).map(\.id))
-                    let botChatIds =
+                    let directBotChatIds =
                         singleDirectChats
                         .filter { botContactIds.contains($0.contactId) }
                         .map(\.chatId)
+                    var verifiedSubbotGroupIds: [Int] = []
+                    for groupChatId in groupChatIdsToCheck {
+                        guard !Task.isCancelled, reloadEdit == self.edits else { return }
+                        guard
+                            let ids = try? await rpc.request("get_chat_contacts", [acct, groupChatId], as: [Int].self)
+                        else { continue }
+                        let distinct = Set(ids)
+                        if distinct.count > 2 || (distinct.count == 2 && !distinct.contains(1)) {
+                            self.checkedGroupChatIds.insert(groupChatId)
+                            if BotProfileIndex.shared.isKnownSubbotChat(accountId: acct, chatId: groupChatId) {
+                                BotProfileIndex.shared.revokeSubbotChat(accountId: acct, chatId: groupChatId)
+                            }
+                            continue
+                        }
+                        if distinct.count == 2, distinct.contains(1),
+                            let peerId = distinct.first(where: { $0 != 1 }),
+                            let peer = try? await rpc.peerContact(accountId: acct, contactId: peerId)
+                        {
+                            guard !Task.isCancelled, reloadEdit == self.edits else { return }
+                            if peer.isBot {
+                                verifiedSubbotGroupIds.append(groupChatId)
+                            } else {
+                                self.checkedGroupChatIds.insert(groupChatId)
+                                if BotProfileIndex.shared.isKnownSubbotChat(accountId: acct, chatId: groupChatId) {
+                                    BotProfileIndex.shared.revokeSubbotChat(accountId: acct, chatId: groupChatId)
+                                }
+                            }
+                        } else if distinct.count < 2 {
+                            self.checkedGroupChatIds.insert(groupChatId)
+                        }
+                    }
+                    let botChatIds = Array(Set(directBotChatIds + verifiedSubbotGroupIds))
                     guard !botChatIds.isEmpty else { return }
-                    for chatId in botChatIds {
+                    for chatId in directBotChatIds {
                         BotProfileIndex.shared.markBotChat(accountId: acct, chatId: chatId)
                     }
                     BotAvatarStore.shared.hydrateFromDisk(accountId: acct)
+                    let scannedBatch = Array(botChatIds.prefix(12))
                     await BotAvatarStore.shared.scanDownloadedBotAvatars(
-                        accountId: acct, knownBotChatIds: botChatIds, client: rpc)
+                        accountId: acct, knownBotChatIds: scannedBatch, client: rpc)
+                    guard !Task.isCancelled, reloadEdit == self.edits else { return }
+                    let scannedSet = Set(scannedBatch)
+                    for groupChatId in verifiedSubbotGroupIds where scannedSet.contains(groupChatId) {
+                        self.checkedGroupChatIds.insert(groupChatId)
+                    }
                 }
             }
         } catch {

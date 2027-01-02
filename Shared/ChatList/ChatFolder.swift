@@ -1,29 +1,164 @@
 import Chatmail
 import SwiftUI
 
-/// Folder tag colors matching the 7-color palette in the folder editor.
-enum ChatFolderColor: String, CaseIterable, Codable, Hashable, Sendable, Identifiable {
-    case blue
-    case green
-    case orange
+/// Folder tag colors: 23 curated swatches ordered by perceptual hue (warm -> cool -> neutral),
+/// plus an arbitrary 24-bit sRGB `.custom(UInt32)` picked by the user.
+enum ChatFolderColor: Hashable, Sendable, Identifiable {
+    // Row 1 — warm to green (0° -> 162°)
     case red
-    case purple
+    case coral
+    case orange
+    case amber
+    case yellow
+    case lime
+    case green
+    case mint
+    // Row 2 — cool spectrum (178° -> 282°)
+    case teal
     case cyan
+    case sky
+    case blue
+    case cobalt
+    case indigo
+    case violet
+    case purple
+    // Row 3 — magenta/rose (300° -> 352°) + neutrals
+    case orchid
+    case magenta
     case pink
+    case rose
+    case brown
+    case slate
+    case graphite
+    // Arbitrary 24-bit sRGB color (0xRRGGBB).
+    case custom(UInt32)
 
-    var id: String { rawValue }
+    /// Curated presets in colorimetric order for the 3-row folder color grid.
+    nonisolated static let presets: [ChatFolderColor] = [
+        .red, .coral, .orange, .amber, .yellow, .lime, .green, .mint,
+        .teal, .cyan, .sky, .blue, .cobalt, .indigo, .violet, .purple,
+        .orchid, .magenta, .pink, .rose, .brown, .slate, .graphite,
+    ]
+
+    var isCustom: Bool {
+        if case .custom = self { return true }
+        return false
+    }
+
+    nonisolated var storageKey: String {
+        switch self {
+        case .red: "red"
+        case .coral: "coral"
+        case .orange: "orange"
+        case .amber: "amber"
+        case .yellow: "yellow"
+        case .lime: "lime"
+        case .green: "green"
+        case .mint: "mint"
+        case .teal: "teal"
+        case .cyan: "cyan"
+        case .sky: "sky"
+        case .blue: "blue"
+        case .cobalt: "cobalt"
+        case .indigo: "indigo"
+        case .violet: "violet"
+        case .purple: "purple"
+        case .orchid: "orchid"
+        case .magenta: "magenta"
+        case .pink: "pink"
+        case .rose: "rose"
+        case .brown: "brown"
+        case .slate: "slate"
+        case .graphite: "graphite"
+        case .custom(let hex): String(format: "#%06X", hex & 0xFFFFFF)
+        }
+    }
+
+    var id: String { storageKey }
+
+    nonisolated init?(storageKey: String) {
+        switch storageKey {
+        case "red": self = .red
+        case "coral": self = .coral
+        case "orange": self = .orange
+        case "amber": self = .amber
+        case "yellow": self = .yellow
+        case "lime": self = .lime
+        case "green": self = .green
+        case "mint": self = .mint
+        case "teal": self = .teal
+        case "cyan": self = .cyan
+        case "sky": self = .sky
+        case "blue": self = .blue
+        case "cobalt": self = .cobalt
+        case "indigo": self = .indigo
+        case "violet": self = .violet
+        case "purple": self = .purple
+        case "orchid": self = .orchid
+        case "magenta": self = .magenta
+        case "pink": self = .pink
+        case "rose": self = .rose
+        case "brown": self = .brown
+        case "slate": self = .slate
+        case "graphite": self = .graphite
+        default:
+            guard storageKey.hasPrefix("#") else { return nil }
+            let digits = storageKey.dropFirst()
+            guard digits.count == 6,
+                digits.allSatisfy({ $0.isASCII && $0.isHexDigit }),
+                let value = UInt32(digits, radix: 16)
+            else {
+                return nil
+            }
+            self = .custom(value & 0xFFFFFF)
+        }
+    }
+
+    /// Raw 24-bit sRGB value when this color is `.custom`, preserving what the user picked.
+    nonisolated var customRGBHex: UInt32? {
+        if case .custom(let hex) = self { return hex & 0xFFFFFF }
+        return nil
+    }
+
+    /// Contrast-safe 24-bit sRGB value used for rendering dots, swatches, and tag foregrounds.
+    nonisolated func resolvedHex(isDark: Bool) -> UInt32 {
+        switch self {
+        case .red: isDark ? 0xFF5147 : 0xFF3B30
+        case .coral: isDark ? 0xFF7152 : 0xF25C3B
+        case .orange: isDark ? 0xFF9F0A : 0xFF9500
+        case .amber: isDark ? 0xF5B41A : 0xE59A00
+        case .yellow: isDark ? 0xFFD60A : 0xD9B500
+        case .lime: isDark ? 0x9BE028 : 0x7CB518
+        case .green: isDark ? 0x46D160 : 0x34C759
+        case .mint: isDark ? 0x34D399 : 0x10B981
+        case .teal: isDark ? 0x2DD4BF : 0x0D9488
+        case .cyan: isDark ? 0x40C4DC : 0x30B0C7
+        case .sky: isDark ? 0x38BDF8 : 0x0EA5E9
+        case .blue: isDark ? 0x3D9AF5 : 0x007AFF
+        case .cobalt: isDark ? 0x5B8DF7 : 0x2563EB
+        case .indigo: isDark ? 0x7A78F0 : 0x5856D6
+        case .violet: isDark ? 0x9F6BFF : 0x7C3AED
+        case .purple: isDark ? 0xBF66EE : 0xAF52DE
+        case .orchid: isDark ? 0xDF5AF0 : 0xC026D3
+        case .magenta: isDark ? 0xF24CB0 : 0xD61F8C
+        case .pink: isDark ? 0xFF4D80 : 0xE6397A
+        case .rose: isDark ? 0xDC2F55 : 0xC81E45
+        case .brown: isDark ? 0xC48A5E : 0xA2683C
+        case .slate: isDark ? 0x94A3B8 : 0x64748B
+        case .graphite: isDark ? 0x98989D : 0x6E6E73
+        case .custom(let hex):
+            NewDesignThemeCatalog.ensureMinimumContrast(
+                hex & 0xFFFFFF,
+                against: [isDark ? 0x1C1C1E : 0xFFFFFF],
+                minRatio: 3.5,
+                isDark: isDark
+            )
+        }
+    }
 
     /// Primary color used for the dot, swatch, and tag foreground.
     func color(isDark: Bool) -> Color {
-        switch self {
-        case .blue: Color(hex: isDark ? 0x3D9AF5 : 0x007AFF)
-        case .green: Color(hex: isDark ? 0x46D160 : 0x34C759)
-        case .orange: Color(hex: isDark ? 0xFF9F0A : 0xFF9500)
-        case .red: Color(hex: isDark ? 0xFF5147 : 0xFF3B30)
-        case .purple: Color(hex: isDark ? 0xBF66EE : 0xAF52DE)
-        case .cyan: Color(hex: isDark ? 0x40C4DC : 0x30B0C7)
-        case .pink: Color(hex: isDark ? 0xFF4D80 : 0xE6397A)
-        }
+        Color(hex: resolvedHex(isDark: isDark))
     }
 
     func tagBackground(isDark: Bool) -> Color {
@@ -32,14 +167,55 @@ enum ChatFolderColor: String, CaseIterable, Codable, Hashable, Sendable, Identif
 
     var accessibilityName: String {
         switch self {
-        case .blue: String(localized: "Blue")
-        case .green: String(localized: "Green")
-        case .orange: String(localized: "Orange")
         case .red: String(localized: "Red")
-        case .purple: String(localized: "Purple")
+        case .coral: String(localized: "Coral")
+        case .orange: String(localized: "Orange")
+        case .amber: String(localized: "Amber")
+        case .yellow: String(localized: "Yellow")
+        case .lime: String(localized: "Lime")
+        case .green: String(localized: "Green")
+        case .mint: String(localized: "Mint")
+        case .teal: String(localized: "Teal")
         case .cyan: String(localized: "Cyan")
+        case .sky: String(localized: "Sky")
+        case .blue: String(localized: "Blue")
+        case .cobalt: String(localized: "Cobalt")
+        case .indigo: String(localized: "Indigo")
+        case .violet: String(localized: "Violet")
+        case .purple: String(localized: "Purple")
+        case .orchid: String(localized: "Orchid")
+        case .magenta: String(localized: "Magenta")
         case .pink: String(localized: "Pink")
+        case .rose: String(localized: "Rose")
+        case .brown: String(localized: "Brown")
+        case .slate: String(localized: "Slate")
+        case .graphite: String(localized: "Graphite")
+        case .custom: String(localized: "Custom Color")
         }
+    }
+}
+
+extension ChatFolderColor: Codable {
+    nonisolated static func == (lhs: ChatFolderColor, rhs: ChatFolderColor) -> Bool {
+        lhs.storageKey == rhs.storageKey
+    }
+
+    nonisolated func hash(into hasher: inout Hasher) {
+        hasher.combine(storageKey)
+    }
+
+    nonisolated init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        guard let color = ChatFolderColor(storageKey: raw) else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid folder color: \(raw)")
+        }
+        self = color
+    }
+
+    nonisolated func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(storageKey)
     }
 }
 
@@ -192,6 +368,21 @@ struct ChatFolder: Identifiable, Codable, Hashable, Sendable {
         self.includedChatKeys = includedChatKeys
         self.excludedChatKeys = excludedChatKeys
         self.presetKey = presetKey
+    }
+
+    nonisolated init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        title = try container.decode(String.self, forKey: .title)
+        // Unknown future color keys from a newer device fall back to nil instead of breaking iCloud folder sync.
+        color = (try? container.decodeIfPresent(ChatFolderColor.self, forKey: .color)) ?? nil
+        includeCategories = try container.decode(Set<ChatFolderIncludeCategory>.self, forKey: .includeCategories)
+        excludeCategories = try container.decode(Set<ChatFolderExcludeCategory>.self, forKey: .excludeCategories)
+        includedChatIds = try container.decode([Int].self, forKey: .includedChatIds)
+        excludedChatIds = try container.decode([Int].self, forKey: .excludedChatIds)
+        includedChatKeys = try container.decode([String].self, forKey: .includedChatKeys)
+        excludedChatKeys = try container.decode([String].self, forKey: .excludedChatKeys)
+        presetKey = try container.decodeIfPresent(String.self, forKey: .presetKey)
     }
 
     var isValid: Bool {

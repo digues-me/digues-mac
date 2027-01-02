@@ -123,10 +123,18 @@ extension AppModel {
                 ? await MessageNotification.resolvingSummary(rawInfo, accountId: accountId, msgId: msgId, client: client)
                 : rawInfo
             let profile = profiles.profiles.count > 1 ? profiles.name(of: accountId) : nil
+            let id = MessageNotification.identifier(accountId: accountId, msgId: msgId)
+            // Without sender details the banner names no one, so it shows no picture either.
+            let sender =
+                showsSender
+                ? await MessageNotification.sender(
+                    for: info, chat: chat, accountId: accountId, msgId: msgId, client: client)
+                : nil
             // With one profile the banner stays as it was; with more it names the one that got the message.
             let content = MessageNotification.content(
                 info, accountId: accountId, chatId: chatId, msgId: msgId, profile: profile, preview: showsSender,
-                hideBody: !showsBody, allowsReply: !isLocked && MessageNotification.allowsReply(chat))
+                hideBody: !showsBody, allowsReply: !isLocked && MessageNotification.allowsReply(chat),
+                suppressGroupSender: chat.chatType == "Group" && sender == nil)
             let now = ContinuousClock.now
             if NotificationPreferences.playsSound(),
                 !NotificationPreferences.isSilent(accountId: accountId, chatId: chatId),
@@ -140,13 +148,6 @@ extension AppModel {
                     content.categoryIdentifier = MessageNotification.replyCategory
                 }
             #endif
-            let id = MessageNotification.identifier(accountId: accountId, msgId: msgId)
-            // Without sender details the banner names no one, so it shows no picture either.
-            let sender =
-                showsSender
-                ? await MessageNotification.sender(
-                    for: info, chat: chat, accountId: accountId, msgId: msgId, client: client)
-                : nil
             let shown =
                 showsSender
                 ? await withAvatar(content, accountId: accountId, id: id, chat: chat, sender: sender, profile: profile)

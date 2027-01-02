@@ -7,7 +7,8 @@ extension ChatStore {
     /// Link previews come from the network and can't be waited for; they only start loading here.
     static func prepareMedia(
         _ messages: some Sequence<ChatMessage>, accountId: Int? = nil,
-        isOneToOneBotChat: Bool = false, suppressesLinkPreviews: Bool = false, client: (any CoreClient)? = nil
+        isOneToOneBotChat: Bool = false, trustedBotSenderId: Int? = nil,
+        suppressesLinkPreviews: Bool = false, client: (any CoreClient)? = nil
     ) async {
         var links: [URL] = []
         var nativeBotChatIds: Set<Int> = []
@@ -76,7 +77,9 @@ extension ChatStore {
                         }
                         running += 1
                     }
-                case .file where message.viewType == "Webxdc" && !message.isOutgoing && isOneToOneBotChat:
+                case .file
+                where message.viewType == "Webxdc" && !message.isOutgoing && isOneToOneBotChat
+                    && (trustedBotSenderId == nil || message.fromId == trustedBotSenderId):
                     if let accountId {
                         let resolution = WebxdcNativeStore.shared.resolution(accountId: accountId, messageId: message.id)
                         let info = WebxdcStore.shared.info(accountId: accountId, messageId: message.id)
@@ -90,7 +93,8 @@ extension ChatStore {
                             || (resolution == .supported(.askV1)
                                 && AskStore.shared.state(accountId: accountId, messageId: message.id)?.snapshot == nil)
                             || (resolution == .supported(.botAvatarV1)
-                                && BotAvatarStore.shared.avatar(accountId: accountId, chatId: message.chatId) == nil)
+                                && BotAvatarStore.shared.shouldIngest(
+                                    accountId: accountId, chatId: message.chatId, messageId: message.id))
                             || (resolution == .supported(.botConfigV1)
                                 && BotConfigStore.shared.state(accountId: accountId, messageId: message.id) == nil)
                             || (resolution == .supported(.assistantTaskV1)

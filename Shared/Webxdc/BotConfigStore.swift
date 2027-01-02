@@ -212,8 +212,28 @@ import Observation
                 }
             }
             if let resolvedChatId = chatId ?? chatByKey[key] {
-                if result.state.snapshot != nil {
+                if let snap = result.state.snapshot {
                     PresenceStore.shared.markNativeSupported(accountId: accountId, chatId: resolvedChatId)
+                    if snap.isSubbot,
+                        !BotProfileIndex.shared.isKnownSubbotChat(accountId: accountId, chatId: resolvedChatId),
+                        !BotProfileIndex.shared.isRevokedSubbotChat(accountId: accountId, chatId: resolvedChatId),
+                        let client,
+                        let info = try? await client.getBasicChatInfo(accountId: accountId, chatId: resolvedChatId),
+                        info.chatType == "Group", !info.isContactRequest,
+                        let contactIds = try? await client.request(
+                            "get_chat_contacts", [accountId, resolvedChatId], as: [Int].self)
+                    {
+                        let distinct = Set(contactIds)
+                        if distinct.count == 2, distinct.contains(1),
+                            let peerId = distinct.first(where: { $0 != 1 }),
+                            let peer = try? await client.peerContact(accountId: accountId, contactId: peerId),
+                            peer.isBot
+                        {
+                            guard loads[key] === reload, (generations[key] ?? 0) == startedGen else { return }
+                            BotProfileIndex.shared.markSubbotChat(accountId: accountId, chatId: resolvedChatId)
+                        }
+                    }
+                    guard loads[key] === reload, (generations[key] ?? 0) == startedGen else { return }
                 }
                 let chatKey = ChatKey(accountId: accountId, chatId: resolvedChatId)
                 let udKey = Self.persistedKey(accountId: accountId, chatId: resolvedChatId)
