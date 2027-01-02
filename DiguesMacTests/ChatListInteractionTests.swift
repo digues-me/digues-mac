@@ -4,6 +4,7 @@ import Testing
 
 @testable import Digues
 
+@Suite(.serialized)
 @MainActor
 struct ChatListInteractionTests {
     private func withAccount(_ body: @MainActor (CoreSession, Int, UserDefaults) async throws -> Void) async throws {
@@ -526,6 +527,69 @@ struct ChatListInteractionTests {
             // In archived mode, pinned chat drops are refused.
             list.openArchivedChats()
             #expect(list.tableView(table, validateDrop: localDrag, proposedRow: 0, proposedDropOperation: .above) == [])
+        }
+    }
+
+    @Test func macNoOpAndEndedPinnedDragNeverLeavesHiddenRowOrBlankGap() async throws {
+        try await withAccount { session, account, defaults in
+            defer { ChatListStore.forget(accountId: account, in: .standard) }
+            ChatListStore.forget(accountId: account, in: .standard)
+            let client = session.client
+            let pinA = try await client.request("create_group_chat", [account, "Pin A", true], as: Int.self)
+            let pinB = try await client.request("create_group_chat", [account, "Pin B", true], as: Int.self)
+            let normal = try await client.request("create_group_chat", [account, "Normal", true], as: Int.self)
+            _ = try await client.miscSendTextMessage(accountId: account, chatId: pinA, text: "A")
+            _ = try await client.miscSendTextMessage(accountId: account, chatId: pinB, text: "B")
+            _ = try await client.miscSendTextMessage(accountId: account, chatId: normal, text: "N")
+            _ = try await client.request("set_chat_visibility", [account, pinA, "Pinned"], as: CoreNull.self)
+            _ = try await client.request("set_chat_visibility", [account, pinB, "Pinned"], as: CoreNull.self)
+
+            let foldersDir = FileManager.default.temporaryDirectory.appending(path: "DiguesPinGap-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: foldersDir) }
+            let folders = ChatFolderStore(
+                accountId: account, defaults: defaults, localDirectory: foldersDir, cloudDirectoryProvider: { nil })
+            let list = ChatListViewController(session: session, accountId: account, folders: folders, defaults: defaults)
+            let window = NSWindow(
+                contentRect: CGRect(x: 0, y: 0, width: 320, height: 600), styleMask: [], backing: .buffered, defer: true)
+            window.contentViewController = list
+            await withCheckedContinuation { continuation in list.whenLoaded { continuation.resume() } }
+            list.view.layoutSubtreeIfNeeded()
+            let scroll = try #require(list.view.subviews.compactMap { $0 as? NSScrollView }.first)
+            let table = try #require(scroll.documentView as? SidebarTableView)
+
+            // Rows 0..1 are pinned, row 2 is unpinned.
+            let firstWriter = try #require(list.tableView(table, pasteboardWriterForRow: 0) as? NSPasteboardItem)
+            let firstRaw = try #require(firstWriter.string(forType: ChatListViewController.pinnedChatDragType))
+            let firstId = try #require(Int(firstRaw.split(separator: ":").last ?? ""))
+            let secondWriter = try #require(list.tableView(table, pasteboardWriterForRow: 1) as? NSPasteboardItem)
+            let secondRaw = try #require(secondWriter.string(forType: ChatListViewController.pinnedChatDragType))
+            let secondId = try #require(Int(secondRaw.split(separator: ":").last ?? ""))
+
+            // No-op drops (same slot or dragging the last pinned chat into the unpinned area) must return false
+            // so NSTableView (.gap feedback) closes the gap and restores the dragged row instead of hiding it.
+            #expect(!list.acceptPinnedDrop(chatId: firstId, at: 0))
+            #expect(!list.acceptPinnedDrop(chatId: firstId, at: 1))
+            #expect(!list.acceptPinnedDrop(chatId: secondId, at: 1))
+            #expect(!list.acceptPinnedDrop(chatId: secondId, at: 2))
+            #expect(!list.acceptPinnedDrop(chatId: secondId, at: 99))
+
+            // Valid drop synchronously moves the row inside the table before any async observation turn.
+            let secondRowBefore = try #require(table.rowView(atRow: 1, makeIfNecessary: true))
+            #expect(list.acceptPinnedDrop(chatId: secondId, at: 0))
+            #expect(table.rowView(atRow: 0, makeIfNecessary: false) === secondRowBefore)
+            let firstRowAfter = try #require(table.rowView(atRow: 0, makeIfNecessary: false) as? ChatListRowView)
+            let lastPinnedRowAfter = try #require(table.rowView(atRow: 1, makeIfNecessary: false) as? ChatListRowView)
+            #expect(firstRowAfter.separatorX != 0)
+            #expect(lastPinnedRowAfter.separatorX == 0)
+
+            // Post-drag cleanup restores any row left hidden, faded, or highlighted by AppKit after a drag ends.
+            lastPinnedRowAfter.isHidden = true
+            lastPinnedRowAfter.alphaValue = 0
+            lastPinnedRowAfter.isTargetForDropOperation = true
+            list.finishRowDragSession()
+            #expect(!lastPinnedRowAfter.isHidden)
+            #expect(lastPinnedRowAfter.alphaValue == 1)
+            #expect(!lastPinnedRowAfter.isTargetForDropOperation)
         }
     }
 }

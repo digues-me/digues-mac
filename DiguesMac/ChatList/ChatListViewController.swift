@@ -66,6 +66,8 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
     private var botProfileRevision = BotProfileIndex.shared.revision
     private var searchTask: Task<Void, Never>?
     private var contactOpenTask: Task<Void, Never>?
+    private var isDraggingRows = false
+    private var hasDeferredRowsUpdate = false
 
     private var mode: Mode = .main {
         didSet {
@@ -433,6 +435,7 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
         tableView.onEscapeKey = { [weak self] in self?.handleEscapeKey() }
         tableView.onTypeToSearch = { [weak self] text in self?.typeToSearch(text) ?? false }
         tableView.onArrow = { [weak self] delta in self?.moveListHighlight(delta) ?? false }
+        tableView.onDraggingSessionEnded = { [weak self] in self?.finishRowDragSession() }
         tableView.reveal = reveal
         reveal.actions = { [weak self] row in self?.revealSet(at: row) }
 
@@ -808,6 +811,10 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
     }
 
     private func applyStoreRows(_ new: [ChatListStore.Row]) {
+        if isDraggingRows {
+            hasDeferredRowsUpdate = true
+            return
+        }
         let old = rows
         guard new != old else {
             updateEmptyState()
@@ -1514,6 +1521,34 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
         return operation == .on && acceptFiles(from: info.draggingPasteboard, at: row)
     }
 
+    func tableView(
+        _ tableView: NSTableView, draggingSession session: NSDraggingSession, willBeginAt screenPoint: NSPoint,
+        forRowIndexes rowIndexes: IndexSet
+    ) {
+        reveal.close(animated: false)
+        isDraggingRows = true
+    }
+
+    func tableView(
+        _ tableView: NSTableView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint,
+        operation: NSDragOperation
+    ) {
+        finishRowDragSession()
+    }
+
+    func finishRowDragSession() {
+        tableView.restoreRowVisibilityAfterDrag()
+        guard isDraggingRows else { return }
+        isDraggingRows = false
+        guard hasDeferredRowsUpdate else { return }
+        hasDeferredRowsUpdate = false
+        if mode == .main {
+            applyMainRows()
+        } else if mode == .archived {
+            applyArchivedRows()
+        }
+    }
+
     func acceptPinnedDrop(chatId: Int, at row: Int) -> Bool {
         guard let range = pinnedRowRange, range.count > 1 else { return false }
         var pinnedIds = rows[range].compactMap { $0.chat?.id }
@@ -1521,9 +1556,29 @@ final class ChatListViewController: NSViewController, NSTableViewDataSource, NST
         let clamped = min(max(row, range.lowerBound), range.upperBound)
         var destinationOffset = clamped - range.lowerBound
         if sourceOffset < destinationOffset { destinationOffset -= 1 }
-        guard destinationOffset != sourceOffset else { return true }
+        // With `.gap` feedback, returning `true` without moving a row leaves AppKit's gap open and hides the row.
+        guard destinationOffset != sourceOffset else { return false }
+
+        let sourceRow = range.lowerBound + sourceOffset
+        let destinationRow = range.lowerBound + destinationOffset
         pinnedIds.remove(at: sourceOffset)
         pinnedIds.insert(chatId, at: destinationOffset)
+
+        let moved = rows.remove(at: sourceRow)
+        rows.insert(moved, at: destinationRow)
+        if tableView.numberOfRows == rows.count {
+            tableView.beginUpdates()
+            tableView.moveRow(at: sourceRow, to: destinationRow)
+            tableView.endUpdates()
+        } else {
+            tableView.reloadData()
+        }
+        for index in range {
+            if let rowView = tableView.rowView(atRow: index, makeIfNecessary: false) as? ChatListRowView {
+                configureRowChrome(rowView, at: index)
+            }
+        }
+        restoreSelection(notify: false)
         store.reorderPinned(pinnedIds)
         return true
     }
@@ -2027,7 +2082,35 @@ final class SidebarTableView: NSTableView {
     var onEscapeKey: (() -> Void)?
     var onTypeToSearch: ((String) -> Bool)?
     var onArrow: ((Int) -> Bool)?
+    var onDraggingSessionEnded: (() -> Void)?
     var reveal: RowRevealController?
+
+    override func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        super.draggingSession(session, endedAt: screenPoint, operation: operation)
+        restoreRowVisibilityAfterDrag()
+        onDraggingSessionEnded?()
+    }
+
+    func restoreRowVisibilityAfterDrag() {
+        var restored = false
+        enumerateAvailableRowViews { rowView, _ in
+            if rowView.isHidden {
+                rowView.isHidden = false
+                restored = true
+            }
+            if rowView.alphaValue < 1 {
+                rowView.alphaValue = 1
+                restored = true
+            }
+            if rowView.isTargetForDropOperation {
+                rowView.isTargetForDropOperation = false
+            }
+        }
+        if restored {
+            tile()
+            needsLayout = true
+        }
+    }
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode != 53 { reveal?.close() }
